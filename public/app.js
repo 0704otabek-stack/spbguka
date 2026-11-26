@@ -71,6 +71,10 @@ let pendingSyncExtra = {};
 
 let lastAnyTouchTs = 0;
 let isPlayerScreenLocked = false;
+const UNLOCK_PILL_INITIAL_HIDE_MS = 1800;
+const UNLOCK_PILL_HIDE_MS = 2500;
+let unlockPillTimer = null;
+let lastLockedTouchRevealTs = 0;
 let sleepTimerId = null;
 let sleepTimerDeadline = 0;
 let sleepTimerMode = 'off';
@@ -4109,6 +4113,36 @@ function closeActorProfile({ fromPopstate = false } = {}) {
   if (!fromPopstate) popOverlayHistory('actor');
 }
 
+function hideUnlockPill() {
+  if (unlockPillTimer) {
+    clearTimeout(unlockPillTimer);
+    unlockPillTimer = null;
+  }
+  if (!vcUnlockPill) return;
+  vcUnlockPill.classList.remove('is-visible', 'is-flash');
+  if (!isPlayerScreenLocked) {
+    vcUnlockPill.classList.add('hidden');
+  }
+}
+
+function showUnlockPill(timeoutMs = UNLOCK_PILL_HIDE_MS) {
+  if (!isPlayerScreenLocked || !vcUnlockPill) return;
+  if (unlockPillTimer) {
+    clearTimeout(unlockPillTimer);
+    unlockPillTimer = null;
+  }
+  vcUnlockPill.classList.remove('hidden');
+  vcUnlockPill.classList.add('is-visible');
+  vcUnlockPill.classList.remove('is-flash');
+  void vcUnlockPill.offsetWidth;
+  vcUnlockPill.classList.add('is-flash');
+  const waitMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : UNLOCK_PILL_HIDE_MS;
+  unlockPillTimer = setTimeout(() => {
+    unlockPillTimer = null;
+    hideUnlockPill();
+  }, waitMs);
+}
+
 function setPlayerScreenLocked(locked) {
   const wasLocked = isPlayerScreenLocked;
   isPlayerScreenLocked = Boolean(locked);
@@ -4117,18 +4151,18 @@ function setPlayerScreenLocked(locked) {
     if (isPlayerScreenLocked) videoStageArea.classList.remove('controls-active');
   }
   if (vcMoreMenu && isPlayerScreenLocked) vcMoreMenu.classList.add('hidden');
-  if (vcUnlockPill) {
-    vcUnlockPill.classList.toggle('hidden', !isPlayerScreenLocked);
-    vcUnlockPill.classList.toggle('is-flash', isPlayerScreenLocked);
-  }
   if (vcLockBtn) vcLockBtn.classList.toggle('active', isPlayerScreenLocked);
-  if (!isPlayerScreenLocked) {
+  if (isPlayerScreenLocked) {
+    if (overlayControlsTimer) {
+      clearTimeout(overlayControlsTimer);
+      overlayControlsTimer = null;
+    }
+    showUnlockPill(UNLOCK_PILL_INITIAL_HIDE_MS);
+  } else {
+    hideUnlockPill();
     if (wasLocked && itemModal && !itemModal.classList.contains('hidden')) {
       revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
     }
-  } else if (overlayControlsTimer) {
-    clearTimeout(overlayControlsTimer);
-    overlayControlsTimer = null;
   }
 }
 
@@ -4207,6 +4241,7 @@ function hideVideoOverlayControls() {
     clearTimeout(overlayControlsTimer);
     overlayControlsTimer = null;
   }
+  if (isPlayerScreenLocked) hideUnlockPill();
   if (!videoStageArea) return;
   if (!isPlayerScreenLocked && (!html5Video || html5Video.paused || html5Video.ended)) return;
   videoStageArea.classList.remove('controls-active');
@@ -4220,12 +4255,6 @@ function revealVideoOverlayControls(timeoutMs = DEFAULT_CONTROLS_HIDE_MS) {
       overlayControlsTimer = null;
     }
     videoStageArea.classList.remove('controls-active');
-    if (vcUnlockPill) {
-      vcUnlockPill.classList.remove('hidden');
-      vcUnlockPill.classList.remove('is-flash');
-      void vcUnlockPill.offsetWidth;
-      vcUnlockPill.classList.add('is-flash');
-    }
     return;
   }
   const paused = !html5Video || html5Video.paused || html5Video.ended;
@@ -5273,7 +5302,11 @@ function pickInitialTvFocus(candidates, direction) {
 
 function moveSpatialFocus(direction) {
   if (isVideoFullscreen() || (!itemModal.classList.contains('hidden') && state.activeTab === 'player')) {
-    revealVideoOverlayControls(4500);
+    if (isPlayerScreenLocked) {
+      showUnlockPill(4500);
+    } else {
+      revealVideoOverlayControls(4500);
+    }
   }
   const candidates = getVisibleFocusableWithRects();
   if (candidates.length === 0) return;
@@ -5854,12 +5887,14 @@ if (vcUnlockPill) {
     e.preventDefault();
     lastAnyTouchTs = Date.now();
     unlockTouchTs = Date.now();
+    if (!isPlayerScreenLocked || !vcUnlockPill.classList.contains('is-visible')) return;
     setPlayerScreenLocked(false);
     showPlayerOsd('Экран разблокирован');
   }, { passive: false });
   vcUnlockPill.addEventListener('click', e => {
     e.stopPropagation();
     if (Date.now() - unlockTouchTs < 450) return;
+    if (!isPlayerScreenLocked || !vcUnlockPill.classList.contains('is-visible')) return;
     setPlayerScreenLocked(false);
     showPlayerOsd('Экран разблокирован');
   });
@@ -6288,8 +6323,9 @@ if (videoStageArea) {
 
   videoStageArea.addEventListener('click', e => {
     if (isPlayerScreenLocked) {
+      if (Date.now() - lastLockedTouchRevealTs < 500) return;
       if (!vcUnlockPill?.contains(e.target)) {
-        revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
+        showUnlockPill(UNLOCK_PILL_HIDE_MS);
       }
       return;
     }
@@ -6310,7 +6346,8 @@ if (videoStageArea) {
     isMouseOverPlayerControls = false;
     if (isPlayerScreenLocked) {
       if (!vcUnlockPill?.contains(e.target)) {
-        revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
+        lastLockedTouchRevealTs = Date.now();
+        showUnlockPill(UNLOCK_PILL_HIDE_MS);
       }
       return;
     }
@@ -6360,6 +6397,13 @@ if (videoStageArea) {
   }, { passive: false });
 
   videoStageArea.addEventListener('dblclick', e => {
+    if (isPlayerScreenLocked) {
+      e.preventDefault();
+      if (Date.now() - lastLockedTouchRevealTs >= 500) {
+        showUnlockPill(UNLOCK_PILL_HIDE_MS);
+      }
+      return;
+    }
     if (isVideoOverlayControlTarget(e.target)) {
       return;
     }
