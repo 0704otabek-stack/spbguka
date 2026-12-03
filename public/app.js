@@ -15,6 +15,76 @@ function safeReadStorageArray(key) {
   }
 }
 
+function safeSetStorage(key, value) {
+  try {
+    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
+}
+
+function compactFavoriteItem(item) {
+  if (!item || typeof item !== 'object') return null;
+  const imdbId = String(item.imdbId || item.id || '').trim();
+  if (!imdbId) return null;
+  return {
+    id: item.id ? String(item.id) : imdbId,
+    imdbId,
+    kpId: item.kpId ? String(item.kpId) : '',
+    title: String(item.title || 'Без названия').slice(0, 160),
+    originalTitle: String(item.originalTitle || '').slice(0, 160),
+    type: String(item.type || 'movie'),
+    year: Number(item.year) || 2024,
+    yearRange: item.yearRange ? String(item.yearRange) : '',
+    ratingKp: item.ratingKp ?? null,
+    ratingImdb: item.ratingImdb ?? null,
+    poster: String(item.poster || '').slice(0, 500),
+    backdrop: String(item.backdrop || '').slice(0, 500),
+    genres: Array.isArray(item.genres) ? item.genres.slice(0, 5) : ['Кино'],
+    voices: Array.isArray(item.voices) ? item.voices.slice(0, 12) : ['Рус. Дублированный'],
+    description: String(item.description || '').slice(0, 800)
+  };
+}
+
+function compactHistoryItem(item) {
+  const base = compactFavoriteItem(item);
+  if (!base) return null;
+  return {
+    ...base,
+    season: Number(item.season) || 1,
+    episode: Number(item.episode) || 1,
+    voice: String(item.voice || 'Рус. Дублированный').slice(0, 80),
+    quality: String(item.quality || 'Авто (Макс. 1080p)').slice(0, 50),
+    currentTime: Math.max(0, Math.floor(Number(item.currentTime) || 0)),
+    durationSeconds: Math.max(0, Math.floor(Number(item.durationSeconds) || 0)),
+    updatedAt: Number(item.updatedAt) || Date.now()
+  };
+}
+
+function sanitizeAndHealStoredList(key, compactor) {
+  const raw = safeReadStorageArray(key);
+  let bloated = false;
+  const compacted = [];
+  for (const x of raw) {
+    if (x && (x.seasons || x._collapsBackup || x.providers || x.embedUrl)) {
+      bloated = true;
+    }
+    const clean = compactor(x);
+    if (clean) compacted.push(clean);
+  }
+  if (bloated) {
+    safeSetStorage(key, JSON.stringify(compacted));
+  }
+  return compacted;
+}
+
 const state = {
   category: 'all',
   animeSubFilter: 'all',
@@ -25,8 +95,8 @@ const state = {
   masterCatalog: null,
   catalogItems: [],
   featuredItem: null,
-  favorites: safeReadStorageArray('spbguka_favorites'),
-  history: safeReadStorageArray('spbguka_history'),
+  favorites: sanitizeAndHealStoredList('spbguka_favorites', compactFavoriteItem),
+  history: sanitizeAndHealStoredList('spbguka_history', compactHistoryItem),
   currentItem: null,
   activeTab: 'player',
   selectedBalancer: 'direct',
@@ -1090,7 +1160,7 @@ function reconcileSavedItemsWithCatalog() {
     }
   }
   if (historyChanged) {
-    localStorage.setItem('spbguka_history', JSON.stringify(state.history));
+    safeSetStorage('spbguka_history', JSON.stringify(state.history));
   }
 
   let favChanged = false;
@@ -1111,7 +1181,7 @@ function reconcileSavedItemsWithCatalog() {
     }
   }
   if (favChanged) {
-    localStorage.setItem('spbguka_favorites', JSON.stringify(state.favorites));
+    safeSetStorage('spbguka_favorites', JSON.stringify(state.favorites));
   }
   if (historyChanged || favChanged) {
     updateBadges();
@@ -1167,28 +1237,30 @@ function updateBadges() {
 }
 
 function saveFavorites() {
-  localStorage.setItem('spbguka_favorites', JSON.stringify(state.favorites));
+  safeSetStorage('spbguka_favorites', JSON.stringify(state.favorites));
   updateBadges();
   updateAccountUI();
 }
 
 function toggleFavorite(item) {
-  if (!item) return false;
-  const idx = state.favorites.findIndex(f => f.imdbId === item.imdbId);
+  const compact = compactFavoriteItem(item);
+  if (!compact) return false;
+  const idx = state.favorites.findIndex(f => String(f?.imdbId || f?.id || '') === compact.imdbId);
   const added = idx < 0;
   if (idx >= 0) {
     state.favorites.splice(idx, 1);
   } else {
-    state.favorites.unshift(item);
+    state.favorites.unshift(compact);
   }
   saveFavorites();
-  scheduleAccountPush('replace', false);
+  scheduleAccountPush('replace', false, state.favorites.length === 0 ? { clearFavorites: true } : {});
   return added;
 }
 
 function addToHistory(item, season, episode, voice, quality, currentTime = 0, durationSeconds = 0) {
-  const itemKey = String(item?.imdbId || item?.id || '').trim();
-  if (!itemKey) return;
+  const compact = compactFavoriteItem(item);
+  if (!compact) return;
+  const itemKey = compact.imdbId;
   const prev = state.history.find(x => String(x?.imdbId || x?.id || '') === itemKey);
   const sameEpisode = Boolean(
     prev &&
@@ -1201,24 +1273,10 @@ function addToHistory(item, season, episode, voice, quality, currentTime = 0, du
     : (sameEpisode ? Math.floor(Number(prev?.currentTime) || 0) : 0);
   const resolvedDuration = durationSeconds > 60
     ? Math.floor(durationSeconds)
-    : (prev?.durationSeconds || (item.type === 'movie' ? 7200 : 3000));
+    : (prev?.durationSeconds || (compact.type === 'movie' ? 7200 : 3000));
 
   const entry = {
-    id: item.id || itemKey,
-    imdbId: item.imdbId || itemKey,
-    kpId: item.kpId,
-    title: item.title,
-    originalTitle: item.originalTitle,
-    type: item.type,
-    year: item.year,
-    yearRange: item.yearRange,
-    ratingKp: item.ratingKp,
-    ratingImdb: item.ratingImdb,
-    poster: item.poster,
-    backdrop: item.backdrop,
-    genres: item.genres || ['Кино'],
-    voices: item.voices || ['Рус. Дублированный'],
-    description: item.description || '',
+    ...compact,
     season,
     episode,
     voice,
@@ -1229,7 +1287,7 @@ function addToHistory(item, season, episode, voice, quality, currentTime = 0, du
   };
 
   state.history = [entry, ...state.history.filter(x => String(x?.imdbId || x?.id || '') !== itemKey)].slice(0, 40);
-  localStorage.setItem('spbguka_history', JSON.stringify(state.history));
+  safeSetStorage('spbguka_history', JSON.stringify(state.history));
   updateBadges();
   updateAccountUI();
   if (state.category === 'history') {
@@ -1251,7 +1309,7 @@ function saveLivePlaybackProgress() {
     state.history[idx].currentTime = t;
     if (dur > 60) state.history[idx].durationSeconds = dur;
     state.history[idx].updatedAt = Date.now();
-    localStorage.setItem('spbguka_history', JSON.stringify(state.history));
+    safeSetStorage('spbguka_history', JSON.stringify(state.history));
     scheduleAccountPush('merge', false);
   } else {
     addToHistory(
@@ -1268,7 +1326,7 @@ function saveLivePlaybackProgress() {
 
 function removeFromHistory(imdbId) {
   state.history = state.history.filter(x => x.imdbId !== imdbId);
-  localStorage.setItem('spbguka_history', JSON.stringify(state.history));
+  safeSetStorage('spbguka_history', JSON.stringify(state.history));
   updateBadges();
   updateAccountUI();
   scheduleAccountPush('replace', false);
@@ -1277,7 +1335,7 @@ function removeFromHistory(imdbId) {
 
 function clearHistory() {
   state.history = [];
-  localStorage.setItem('spbguka_history', '[]');
+  safeSetStorage('spbguka_history', '[]');
   updateBadges();
   updateAccountUI();
   scheduleAccountPush('replace', false, { clearHistory: true });
@@ -1288,15 +1346,15 @@ function clearHistory() {
 function setAuthSession(token, username) {
   authToken = token || '';
   authUser = username || '';
-  if (authToken) localStorage.setItem('spbguka_auth_token', authToken);
+  if (authToken) safeSetStorage('spbguka_auth_token', authToken);
   else {
-    localStorage.removeItem('spbguka_auth_token');
+    safeRemoveStorage('spbguka_auth_token');
     hasCompletedInitialSync = false;
     pendingSyncMode = 'merge';
     pendingSyncExtra = {};
   }
-  if (authUser) localStorage.setItem('spbguka_auth_user', authUser);
-  else localStorage.removeItem('spbguka_auth_user');
+  if (authUser) safeSetStorage('spbguka_auth_user', authUser);
+  else safeRemoveStorage('spbguka_auth_user');
   updateAccountUI();
   if (typeof syncLobbyAuthSession === 'function') syncLobbyAuthSession();
 }
@@ -1370,7 +1428,7 @@ function applySyncedUser(userPayload, { trustServerReplace = false } = {}) {
   if (!userPayload) return;
   if (userPayload.username) {
     authUser = userPayload.username;
-    localStorage.setItem('spbguka_auth_user', authUser);
+    safeSetStorage('spbguka_auth_user', authUser);
   }
 
   const serverHistory = Array.isArray(userPayload.history) ? userPayload.history : null;
@@ -1403,7 +1461,7 @@ function applySyncedUser(userPayload, { trustServerReplace = false } = {}) {
       }
       state.history = merged;
     }
-    localStorage.setItem('spbguka_history', JSON.stringify(state.history));
+    safeSetStorage('spbguka_history', JSON.stringify(state.history));
   }
 
   if (serverFavorites !== null) {
@@ -1416,7 +1474,7 @@ function applySyncedUser(userPayload, { trustServerReplace = false } = {}) {
       }
       state.favorites = mergedFavs;
     }
-    localStorage.setItem('spbguka_favorites', JSON.stringify(state.favorites));
+    safeSetStorage('spbguka_favorites', JSON.stringify(state.favorites));
   }
 
   reconcileSavedItemsWithCatalog();
@@ -1449,8 +1507,8 @@ async function pushAccountSync(mode = 'merge', keepalive = false, extraOpts = {}
       },
       body: JSON.stringify({
         mode,
-        history: state.history,
-        favorites: state.favorites,
+        history: state.history.map(compactHistoryItem).filter(Boolean).slice(0, 40),
+        favorites: state.favorites.map(compactFavoriteItem).filter(Boolean).slice(0, 80),
         clearHistory: Boolean(extraOpts.clearHistory),
         clearFavorites: Boolean(extraOpts.clearFavorites)
       })
@@ -4844,10 +4902,37 @@ function syncFullscreenUi() {
   if (fullscreenBtn) fullscreenBtn.textContent = fs ? '✕ Выйти' : 'На весь экран';
 }
 
+function isMobileOrientationDevice() {
+  return !isSmartTv && (
+    isCoarsePointerDevice() ||
+    /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '')
+  );
+}
+
+function lockFullscreenLandscapeOrientation() {
+  if (!isMobileOrientationDevice()) return;
+  try {
+    if (screen?.orientation && typeof screen.orientation.lock === 'function') {
+      const p = screen.orientation.lock('landscape');
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function unlockFullscreenOrientation() {
+  if (!isMobileOrientationDevice()) return;
+  try {
+    if (screen?.orientation && typeof screen.orientation.unlock === 'function') {
+      screen.orientation.unlock();
+    }
+  } catch (e) {}
+}
+
 function enterPseudoFullscreen(target) {
   if (!target) return;
   target.classList.add('pseudo-fullscreen');
   document.body.classList.add('pseudo-fullscreen-open');
+  lockFullscreenLandscapeOrientation();
   syncFullscreenUi();
   revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
 }
@@ -4867,6 +4952,7 @@ function handleFullscreenChange() {
     if (videoStageArea) videoStageArea.classList.remove('pseudo-fullscreen');
     if (iframePlayerWrap) iframePlayerWrap.classList.remove('pseudo-fullscreen');
     document.body.classList.remove('pseudo-fullscreen-open');
+    lockFullscreenLandscapeOrientation();
     syncFullscreenUi();
     revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
   } else {
@@ -4875,6 +4961,7 @@ function handleFullscreenChange() {
       if (videoStageArea) videoStageArea.classList.remove('pseudo-fullscreen');
       if (iframePlayerWrap) iframePlayerWrap.classList.remove('pseudo-fullscreen');
       document.body.classList.remove('pseudo-fullscreen-open');
+      unlockFullscreenOrientation();
       syncFullscreenUi();
       popOverlayHistory('fullscreen');
     } else {
@@ -4892,6 +4979,7 @@ function exitVideoFullscreen({ fromPopstate = false } = {}) {
   if (videoStageArea) videoStageArea.classList.remove('pseudo-fullscreen');
   if (iframePlayerWrap) iframePlayerWrap.classList.remove('pseudo-fullscreen');
   document.body.classList.remove('pseudo-fullscreen-open');
+  unlockFullscreenOrientation();
 
   if (getFullscreenElement()) {
     const exitFn = document.exitFullscreen ||
@@ -6695,6 +6783,41 @@ if (accountModal) {
 if (authTabLogin) authTabLogin.addEventListener('click', () => setAuthTabMode('login'));
 if (authTabRegister) authTabRegister.addEventListener('click', () => setAuthTabMode('register'));
 
+async function postAuthRequestWithRetry(endpoint, payload) {
+  const delays = [2500, 4000];
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const rawText = await res.text();
+      let data = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {}
+
+      if ((res.status === 502 || res.status === 503 || res.status === 504 || (!data && res.status >= 500)) && attempt < 2) {
+        showAuthMessage('Сервер просыпается, повторная попытка...');
+        await new Promise(r => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      return { res, data };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        showAuthMessage('Подключение к серверу...');
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+      throw lastErr;
+    }
+  }
+}
+
 if (authForm) {
   authForm.addEventListener('submit', async e => {
     e.preventDefault();
@@ -6710,33 +6833,47 @@ if (authForm) {
     }
 
     authSubmitBtn.disabled = true;
+    let res = null;
+    let data = null;
     try {
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username,
-          password,
-          history: state.history,
-          favorites: state.favorites
-        })
+      const result = await postAuthRequestWithRetry(endpoint, {
+        username,
+        password,
+        history: state.history.map(compactHistoryItem).filter(Boolean).slice(0, 40),
+        favorites: state.favorites.map(compactFavoriteItem).filter(Boolean).slice(0, 80)
       });
-      const data = await res.json();
+      res = result.res;
+      data = result.data;
+    } catch (err) {
+      showAuthMessage('Нет связи с сервером');
+      authSubmitBtn.disabled = false;
+      return;
+    }
+
+    try {
       if (!res.ok) {
-        showAuthMessage(data.error || 'Ошибка авторизации');
+        showAuthMessage(
+          data?.error ||
+          (res.status >= 500
+            ? 'Сервер временно перезапускается, повторите через пару секунд'
+            : `Ошибка сервера (${res.status})`)
+        );
+        return;
+      }
+      if (!data || !data.token) {
+        showAuthMessage('Некорректный ответ сервера, попробуйте ещё раз');
         return;
       }
       setAuthSession(data.token, data.user?.username || username);
       hasCompletedInitialSync = true;
-      applySyncedUser(data.user, { trustServerReplace: true });
+      try {
+        applySyncedUser(data.user, { trustServerReplace: true });
+      } catch (syncErr) {}
       authPasswordInput.value = '';
       accountModal.classList.add('hidden');
       popOverlayHistory('account');
       showPlayerOsd(`Вход выполнен: ${authUser}`);
-    } catch (err) {
-      showAuthMessage('Нет связи с сервером');
     } finally {
       authSubmitBtn.disabled = false;
     }

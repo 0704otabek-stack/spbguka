@@ -85,6 +85,17 @@ function getMirrorList(preferredMirror = 'direct') {
 }
 
 function sendJson(res, status, data, req = null) {
+  const reqOrigin = req?.headers?.origin || res.req?.headers?.origin || '';
+  const corsHeaders = reqOrigin
+    ? {
+        'Access-Control-Allow-Origin': reqOrigin,
+        'Access-Control-Allow-Credentials': 'true',
+        'Vary': 'Accept-Encoding, Origin'
+      }
+    : {
+        'Access-Control-Allow-Origin': '*',
+        'Vary': 'Accept-Encoding'
+      };
   const jsonBuf = Buffer.from(JSON.stringify(data), 'utf8');
   const acceptEnc = (req?.headers?.['accept-encoding'] || res.req?.headers?.['accept-encoding'] || '').toLowerCase();
   if (acceptEnc.includes('gzip') && jsonBuf.length > 256) {
@@ -92,15 +103,14 @@ function sendJson(res, status, data, req = null) {
       if (err) {
         res.writeHead(status, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*'
+          ...corsHeaders
         });
         return res.end(jsonBuf);
       }
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Encoding': 'gzip',
-        'Vary': 'Accept-Encoding',
-        'Access-Control-Allow-Origin': '*'
+        ...corsHeaders
       });
       res.end(gzBuf);
     });
@@ -108,7 +118,7 @@ function sendJson(res, status, data, req = null) {
   }
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*'
+    ...corsHeaders
   });
   res.end(jsonBuf);
 }
@@ -2538,25 +2548,35 @@ function scheduleDaily10AmRefresh() {
   }, waitMs);
 }
 
-function readJsonBody(req, maxBytes = 1024 * 512) {
+function readJsonBody(req, maxBytes = 1024 * 1024 * 2) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let tooLarge = false;
     req.on('data', chunk => {
+      if (tooLarge) return;
       total += chunk.length;
       if (total > maxBytes) {
-        req.destroy();
-        reject(new Error('Body too large'));
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        const err = new Error('Body too large');
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
       try {
         const text = Buffer.concat(chunks).toString('utf8');
         resolve(text ? JSON.parse(text) : {});
       } catch (e) {
-        reject(new Error('Invalid JSON'));
+        const err = new Error('Invalid JSON');
+        err.statusCode = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
@@ -3016,6 +3036,22 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
   const pathname = parsedUrl.pathname;
 
+  if (req.method === 'OPTIONS') {
+    const reqOrigin = req.headers.origin;
+    const preflightHeaders = {
+      'Access-Control-Allow-Origin': reqOrigin || '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Max-Age': '86400'
+    };
+    if (reqOrigin) {
+      preflightHeaders['Access-Control-Allow-Credentials'] = 'true';
+      preflightHeaders['Vary'] = 'Origin';
+    }
+    res.writeHead(204, preflightHeaders);
+    return res.end();
+  }
+
   if (pathname === '/health') {
     return sendJson(res, 200, {
       status: 'ok',
@@ -3061,6 +3097,12 @@ const server = http.createServer(async (req, res) => {
       setAuthCookie(req, res, token);
       return sendJson(res, 201, { token, user: publicUserPayload(user), db: pgPool ? 'postgres' : 'local-file' }, req);
     } catch (e) {
+      if (e?.statusCode === 413) {
+        return sendJson(res, 413, { error: 'Слишком большой объём данных профиля' }, req);
+      }
+      if (e?.statusCode === 400) {
+        return sendJson(res, 400, { error: 'Некорректный формат запроса' }, req);
+      }
       return sendJson(res, 500, { error: 'Ошибка базы данных при регистрации', code: 'DB_UNAVAILABLE' }, req);
     }
   }
@@ -3088,6 +3130,12 @@ const server = http.createServer(async (req, res) => {
       setAuthCookie(req, res, token);
       return sendJson(res, 200, { token, user: publicUserPayload(user), db: pgPool ? 'postgres' : 'local-file' }, req);
     } catch (e) {
+      if (e?.statusCode === 413) {
+        return sendJson(res, 413, { error: 'Слишком большой объём данных профиля' }, req);
+      }
+      if (e?.statusCode === 400) {
+        return sendJson(res, 400, { error: 'Некорректный формат запроса' }, req);
+      }
       return sendJson(res, 500, { error: 'Ошибка входа или базы данных', code: 'DB_UNAVAILABLE' }, req);
     }
   }
@@ -3163,6 +3211,12 @@ const server = http.createServer(async (req, res) => {
       setAuthCookie(req, res, refreshedToken);
       return sendJson(res, 200, { ok: true, user: publicUserPayload(user), refreshedToken }, req);
     } catch (e) {
+      if (e?.statusCode === 413) {
+        return sendJson(res, 413, { error: 'Слишком большой объём данных профиля' }, req);
+      }
+      if (e?.statusCode === 400) {
+        return sendJson(res, 400, { error: 'Некорректный формат запроса' }, req);
+      }
       return sendJson(res, 500, { error: 'Ошибка синхронизации с базой данных', code: 'DB_UNAVAILABLE' }, req);
     }
   }
