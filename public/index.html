@@ -20,7 +20,7 @@
       document.documentElement.classList.add('tv-mode');
     }
   </script>
-  <link rel="stylesheet" href="/styles.css?v=27" />
+  <link rel="stylesheet" href="/styles.css?v=29" />
 </head>
 <body>
   <!-- Top Header -->
@@ -363,6 +363,9 @@
         <p id="emptyDesc">Попробуйте другой запрос или сбросьте фильтры.</p>
       </div>
 
+      <!-- Search Actor Spotlight Banner -->
+      <div id="searchActorBanner" class="search-actor-banner hidden"></div>
+
       <!-- Catalog Grid -->
       <div id="catalogGrid" class="catalog-grid"></div>
 
@@ -452,8 +455,23 @@
               <div id="videoStageArea" class="video-stage-area controls-active">
                 <div id="playerOsd" class="player-osd hidden"></div>
                 <div id="vcSleepPill" class="vc-sleep-pill hidden" aria-live="polite"></div>
+                <div id="videoTopBar" class="video-top-bar">
+                  <div class="video-top-meta">
+                    <div id="videoHudTitle" class="video-hud-title"></div>
+                    <div id="videoHudSub" class="video-hud-sub"></div>
+                  </div>
+                  <div id="videoHudPills" class="video-hud-pills"></div>
+                </div>
+                <div id="videoHoldSpeedPill" class="video-hold-speed-pill hidden" aria-live="polite">
+                  <span class="hold-speed-arrows">»»</span>
+                  <span>2.0×</span>
+                </div>
                 <button id="vcUnlockPill" class="vc-unlock-pill hidden focusable" type="button" title="Разблокировать экран" aria-label="Разблокировать экран">
-                  🔒 Нажмите, чтобы разблокировать экран
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                    <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+                  </svg>
+                  <span>Нажмите, чтобы разблокировать экран</span>
                 </button>
                 <button id="lobbyPlayerPill" class="lobby-player-pill hidden" type="button" title="Открыть панель лобби">
                   <span class="lobby-dot-live"></span>
@@ -523,14 +541,22 @@
                   <span id="seekFeedbackRightText" class="seek-feedback-text">+5 сек</span>
                 </div>
 
-                <!-- Smart Right-Side Video Overlay (120s skip/rewind) -->
+                <!-- Smart Right-Side Video Overlay (skip/rewind) -->
                 <div id="videoSmartOverlay" class="video-smart-overlay">
                   <div id="overlay120Group" class="overlay-120-group">
                     <button id="overlayRewind120Btn" class="video-smart-btn video-smart-btn-sub focusable" type="button" title="Отмотать на 120 секунд назад">
-                      <span>↺ -120 сек</span>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="11 17 6 12 11 7"></polyline>
+                        <polyline points="18 17 13 12 18 7"></polyline>
+                      </svg>
+                      <span>-120 сек</span>
                     </button>
                     <button id="overlayForward120Btn" class="video-smart-btn focusable" type="button" title="Перемотать на 120 секунд вперёд">
-                      <span>+120 сек ⏭</span>
+                      <span>+120 сек</span>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="13 17 18 12 13 7"></polyline>
+                        <polyline points="6 17 11 12 6 7"></polyline>
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -538,14 +564,26 @@
                 <!-- Player Settings & Options Menu ("...") -->
                 <div id="vcMoreMenu" class="vc-more-menu hidden" role="dialog" aria-label="Настройки плеера">
                   <div class="vc-more-menu-header">
-                    <span>Опции воспроизведения</span>
-                    <button id="vcMoreCloseBtn" class="vc-more-close-btn focusable" type="button" aria-label="Закрыть">✕</button>
+                    <span>Настройки плеера</span>
+                    <button id="vcMoreCloseBtn" class="vc-more-close-btn focusable" type="button" aria-label="Закрыть">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                      </svg>
+                    </button>
                   </div>
 
                   <!-- Speed Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>⚡ Скорость воспроизведения</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M12 2a10 10 0 1 0 10 10"></path>
+                          <path d="M12 12l5-5"></path>
+                          <circle cx="12" cy="12" r="1.5"></circle>
+                        </svg>
+                        <span>Скорость</span>
+                      </span>
                       <span id="vcMenuCurrentSpeed" class="vc-menu-badge">1.0x</span>
                     </div>
                     <div class="vc-menu-chips" id="vcSpeedChips">
@@ -561,7 +599,13 @@
                   <!-- Skip Step Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>⏩ Шаг перемотки</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="13 19 22 12 13 5 13 19"></polygon>
+                          <polygon points="2 19 11 12 2 5 2 19"></polygon>
+                        </svg>
+                        <span>Шаг перемотки</span>
+                      </span>
                       <span id="vcMenuCurrentSkip" class="vc-menu-badge">120 сек</span>
                     </div>
                     <div class="vc-menu-chips" id="vcSkipChips">
@@ -590,10 +634,56 @@
                     </div>
                   </div>
 
+                  <!-- Video Fit / Zoom Section -->
+                  <div class="vc-menu-section">
+                    <div class="vc-menu-title">
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+                          <polyline points="7 9 7 9"></polyline>
+                          <path d="M17 15l-3-3-4 4"></path>
+                        </svg>
+                        <span>Масштаб экрана</span>
+                      </span>
+                      <span id="vcMenuCurrentFit" class="vc-menu-badge">Поместить</span>
+                    </div>
+                    <div class="vc-menu-chips" id="vcFitChips">
+                      <button class="vc-menu-chip active focusable" data-fit="contain" type="button">Поместить</button>
+                      <button class="vc-menu-chip focusable" data-fit="cover" type="button">Заполнить</button>
+                      <button class="vc-menu-chip focusable" data-fit="cinema" type="button">Кино 21:9</button>
+                    </div>
+                  </div>
+
+                  <!-- Picture Filter Section -->
+                  <div class="vc-menu-section">
+                    <div class="vc-menu-title">
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="4"></circle>
+                          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+                        </svg>
+                        <span>Картинка</span>
+                      </span>
+                      <span id="vcMenuCurrentFilter" class="vc-menu-badge">Стандарт</span>
+                    </div>
+                    <div class="vc-menu-chips" id="vcFilterChips">
+                      <button class="vc-menu-chip active focusable" data-filter="none" type="button">Стандарт</button>
+                      <button class="vc-menu-chip focusable" data-filter="cinema" type="button">Кино</button>
+                      <button class="vc-menu-chip focusable" data-filter="vivid" type="button">Яркий</button>
+                      <button class="vc-menu-chip focusable" data-filter="night" type="button">Ночь</button>
+                    </div>
+                  </div>
+
                   <!-- Quality Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>🎬 Качество видео</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                          <path d="M7 9v6M11 9v6M7 12h4M14 9h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2V9z"></path>
+                        </svg>
+                        <span>Качество</span>
+                      </span>
                       <span id="vcMenuCurrentQuality" class="vc-menu-badge">Авто</span>
                     </div>
                     <div class="vc-menu-chips" id="vcQualityChips"></div>
@@ -602,7 +692,14 @@
                   <!-- Audio & Languages Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>🔊 Аудиодорожка и язык</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                        </svg>
+                        <span>Аудиодорожка</span>
+                      </span>
                       <span id="vcMenuCurrentAudio" class="vc-menu-badge">Дубляж</span>
                     </div>
                     <div class="vc-menu-chips" id="vcAudioChips"></div>
@@ -611,7 +708,13 @@
                   <!-- Subtitles Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>💬 Субтитры</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                          <path d="M6 12h4M14 12h4M6 16h12"></path>
+                        </svg>
+                        <span>Субтитры</span>
+                      </span>
                       <span id="vcMenuCurrentSub" class="vc-menu-badge">Выкл</span>
                     </div>
                     <div class="vc-menu-chips" id="vcSubChips">
@@ -622,7 +725,12 @@
                   <!-- Sleep Timer Section -->
                   <div class="vc-menu-section">
                     <div class="vc-menu-title">
-                      <span>🌙 Таймер сна</span>
+                      <span class="vc-menu-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                        </svg>
+                        <span>Таймер сна</span>
+                      </span>
                       <span id="vcMenuCurrentSleep" class="vc-menu-badge">Выкл</span>
                     </div>
                     <div class="vc-menu-chips" id="vcSleepChips">
@@ -638,7 +746,7 @@
                   <!-- Download Section -->
                   <div class="vc-menu-section vc-menu-download-section">
                     <button id="vcDownloadBtn" class="vc-menu-action-btn focusable" type="button">
-                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                         <polyline points="7 10 12 15 17 10"></polyline>
                         <line x1="12" y1="15" x2="12" y2="3"></line>
@@ -651,7 +759,12 @@
 
                 <!-- Unified Custom Player Controls Bar (Visible in BOTH Windowed & Fullscreen on TV / PC / Mobile) -->
                 <div id="customVideoBar" class="custom-video-bar">
-                  <div class="video-progress-row">
+                  <div id="videoProgressWrap" class="video-progress-row video-progress-wrap">
+                    <div id="videoScrubTooltip" class="video-scrub-tooltip hidden" aria-hidden="true">0:00</div>
+                    <div class="video-progress-track" aria-hidden="true">
+                      <div id="videoBufferFill" class="video-buffer-fill"></div>
+                      <div id="videoPlayedFill" class="video-played-fill"></div>
+                    </div>
                     <input
                       id="videoProgressRange"
                       class="video-progress-range focusable"
@@ -764,6 +877,7 @@
                     </select>
                   </label>
                   <button id="pipBtn" class="btn-ghost btn-xs focusable" type="button" title="Картинка в картинке">PiP</button>
+                  <button id="playerCastBtn" class="btn-ghost btn-xs focusable" type="button" title="Актёры и создатели">Актёры</button>
                   <button id="fullscreenBtn" class="btn-ghost btn-xs focusable" type="button" title="Во весь экран">На весь экран</button>
                 </div>
               </div>
@@ -1231,29 +1345,52 @@
       <div class="actor-modal-header">
         <div class="actor-bio-row">
           <div id="actorAvatar" class="actor-avatar">
+            <img id="actorAvatarImg" class="actor-avatar-img hidden" alt="" />
             <span id="actorAvatarInitials">АК</span>
           </div>
           <div class="actor-bio-info">
-            <span class="actor-bio-kicker">Профиль актёра</span>
+            <span class="actor-bio-kicker">Профиль персоны</span>
             <h2 id="actorNameTitle" class="actor-name-title">Актёр</h2>
             <div class="actor-meta-line">
               <span id="actorFilmCount" class="actor-film-count">Фильмография</span>
               <span class="actor-meta-sep">•</span>
-              <span class="actor-meta-badge">Каталог СПБГУКА</span>
+              <span class="actor-meta-badge">СПБГУКА &amp; Wikidata</span>
             </div>
+            <p id="actorBioDesc" class="actor-bio-desc hidden"></p>
           </div>
         </div>
-        <button id="closeActorModalBtn" class="actor-close-btn focusable" type="button" aria-label="Закрыть профиль актёра">✕</button>
+        <button id="closeActorModalBtn" class="actor-close-btn focusable" type="button" aria-label="Закрыть профиль актёра">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
 
       <div class="actor-modal-actions">
-        <button id="actorSearchInCatalogBtn" class="btn-secondary btn-sm focusable" type="button">
-          🔍 Найти все фильмы с актёром в поиске
+        <div class="actor-toolbar">
+          <div id="actorFilterTabs" class="actor-segmented" role="tablist" aria-label="Тип проектов">
+            <button class="actor-seg-btn active focusable" data-actor-filter="all" type="button">Все</button>
+            <button class="actor-seg-btn focusable" data-actor-filter="movie" type="button">Фильмы</button>
+            <button class="actor-seg-btn focusable" data-actor-filter="series" type="button">Сериалы</button>
+          </div>
+          <div id="actorSortTabs" class="actor-segmented" role="tablist" aria-label="Сортировка">
+            <button class="actor-seg-btn active focusable" data-actor-sort="popular" type="button">Популярные</button>
+            <button class="actor-seg-btn focusable" data-actor-sort="year" type="button">Новые</button>
+          </div>
+        </div>
+        <button id="actorSearchInCatalogBtn" class="btn-ghost btn-xs actor-catalog-search-btn focusable" type="button">
+          Показать в поиске
         </button>
       </div>
 
       <div class="actor-filmography-header">
-        Фильмы и сериалы с участием актёра
+        Фильмы и сериалы
+      </div>
+
+      <div id="actorLoadingState" class="actor-loading-state hidden">
+        <div class="spinner"></div>
+        <span>Загружаем фильмографию...</span>
       </div>
 
       <div id="actorFilmographyGrid" class="actor-filmography-grid">
@@ -1262,6 +1399,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=31"></script>
+  <script src="/app.js?v=33"></script>
 </body>
 </html>

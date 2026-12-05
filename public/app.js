@@ -170,6 +170,38 @@ function loadSkipStepSeconds() {
 
 let skipStepSeconds = loadSkipStepSeconds();
 
+const VIDEO_FIT_STORAGE_KEY = 'spbguka_video_fit';
+const VIDEO_FILTER_STORAGE_KEY = 'spbguka_video_filter';
+const VIDEO_FIT_LABELS = { contain: 'Поместить', cover: 'Заполнить', cinema: 'Кино 21:9' };
+const VIDEO_FILTER_LABELS = { none: 'Стандарт', cinema: 'Кино', vivid: 'Яркий', night: 'Ночь' };
+
+function loadVideoFitMode() {
+  try {
+    const val = localStorage.getItem(VIDEO_FIT_STORAGE_KEY);
+    return (val && VIDEO_FIT_LABELS[val]) ? val : 'contain';
+  } catch {
+    return 'contain';
+  }
+}
+
+function loadVideoFilterMode() {
+  try {
+    const val = localStorage.getItem(VIDEO_FILTER_STORAGE_KEY);
+    return (val && VIDEO_FILTER_LABELS[val]) ? val : 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+let videoFitMode = loadVideoFitMode();
+let videoFilterMode = loadVideoFilterMode();
+let holdSpeedTimer = null;
+let isHoldSpeedActive = false;
+let holdPrevRate = 1;
+let holdStartX = 0;
+let holdStartY = 0;
+let suppressNextVideoClickUntil = 0;
+
 function isCoarsePointerDevice() {
   return Boolean(
     window.matchMedia?.('(pointer: coarse)')?.matches ||
@@ -809,6 +841,7 @@ async function buildClientHlsManifestUrl(rawHlsUrl, voiceIdx, singleAudio = fals
 
 // DOM Elements
 const catalogGrid = document.getElementById('catalogGrid');
+const searchActorBanner = document.getElementById('searchActorBanner');
 const loadingState = document.getElementById('loadingState');
 const emptyState = document.getElementById('emptyState');
 const resultsCount = document.getElementById('resultsCount');
@@ -901,6 +934,11 @@ const prevEpBtn = document.getElementById('prevEpBtn');
 const nextEpBtn = document.getElementById('nextEpBtn');
 
 const playerOsd = document.getElementById('playerOsd');
+const videoTopBar = document.getElementById('videoTopBar');
+const videoHudTitle = document.getElementById('videoHudTitle');
+const videoHudSub = document.getElementById('videoHudSub');
+const videoHudPills = document.getElementById('videoHudPills');
+const videoHoldSpeedPill = document.getElementById('videoHoldSpeedPill');
 const directPlayerWrap = document.getElementById('directPlayerWrap');
 const videoStageArea = document.getElementById('videoStageArea');
 const html5Video = document.getElementById('html5Video');
@@ -911,6 +949,10 @@ const videoCenterNextEpBtn = document.getElementById('videoCenterNextEpBtn');
 const vcCenterPlayIcon = document.getElementById('vcCenterPlayIcon');
 const vcCenterPauseIcon = document.getElementById('vcCenterPauseIcon');
 const customVideoBar = document.getElementById('customVideoBar');
+const videoProgressWrap = document.getElementById('videoProgressWrap');
+const videoBufferFill = document.getElementById('videoBufferFill');
+const videoPlayedFill = document.getElementById('videoPlayedFill');
+const videoScrubTooltip = document.getElementById('videoScrubTooltip');
 const videoProgressRange = document.getElementById('videoProgressRange');
 const vcPlayPauseBtn = document.getElementById('vcPlayPauseBtn');
 const vcPlayIcon = document.getElementById('vcPlayIcon');
@@ -933,6 +975,10 @@ const vcSkipChips = document.getElementById('vcSkipChips');
 const vcMenuCurrentSkip = document.getElementById('vcMenuCurrentSkip');
 const vcSkipCustomInput = document.getElementById('vcSkipCustomInput');
 const vcSkipApplyBtn = document.getElementById('vcSkipApplyBtn');
+const vcFitChips = document.getElementById('vcFitChips');
+const vcMenuCurrentFit = document.getElementById('vcMenuCurrentFit');
+const vcFilterChips = document.getElementById('vcFilterChips');
+const vcMenuCurrentFilter = document.getElementById('vcMenuCurrentFilter');
 const vcQualityChips = document.getElementById('vcQualityChips');
 const vcMenuCurrentQuality = document.getElementById('vcMenuCurrentQuality');
 const vcAudioChips = document.getElementById('vcAudioChips');
@@ -967,9 +1013,14 @@ const nowPlayingText = document.getElementById('nowPlayingText');
 const actorModal = document.getElementById('actorModal');
 const actorModalBackdrop = document.getElementById('actorModalBackdrop');
 const closeActorModalBtn = document.getElementById('closeActorModalBtn');
+const actorAvatarImg = document.getElementById('actorAvatarImg');
 const actorAvatarInitials = document.getElementById('actorAvatarInitials');
 const actorNameTitle = document.getElementById('actorNameTitle');
 const actorFilmCount = document.getElementById('actorFilmCount');
+const actorBioDesc = document.getElementById('actorBioDesc');
+const actorFilterTabs = document.getElementById('actorFilterTabs');
+const actorSortTabs = document.getElementById('actorSortTabs');
+const actorLoadingState = document.getElementById('actorLoadingState');
 const actorSearchInCatalogBtn = document.getElementById('actorSearchInCatalogBtn');
 const actorFilmographyGrid = document.getElementById('actorFilmographyGrid');
 const restartVideoBtn = document.getElementById('restartVideoBtn');
@@ -977,6 +1028,7 @@ const rewind120Btn = document.getElementById('rewind120Btn');
 const skip120Btn = document.getElementById('skip120Btn');
 const playbackSpeedSelect = document.getElementById('playbackSpeedSelect');
 const pipBtn = document.getElementById('pipBtn');
+const playerCastBtn = document.getElementById('playerCastBtn');
 const fullscreenBtn = document.getElementById('fullscreenBtn');
 let isScrubbingVideo = false;
 let videoClickTimer = null;
@@ -2490,21 +2542,82 @@ function getFilteredLocalCatalog() {
   return list;
 }
 
+function formatActorWorkCount(count) {
+  const n = Number(count) || 0;
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (n <= 0) return 'Фильмография';
+  if (mod10 === 1 && mod100 !== 11) return `${n} проект`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} проекта`;
+  return `${n} проектов`;
+}
+
+function renderSearchActorBanner(actors = []) {
+  if (!searchActorBanner) return;
+  if (!state.searchQuery.trim() || !Array.isArray(actors) || actors.length === 0) {
+    searchActorBanner.classList.add('hidden');
+    searchActorBanner.innerHTML = '';
+    return;
+  }
+
+  const actor = actors[0];
+  const parts = String(actor.name || '').split(/\s+/).filter(Boolean);
+  const initials = parts.map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'АК';
+  const metaBits = [
+    actor.enName || '',
+    actor.birthYear ? `род. ${actor.birthYear}` : '',
+    actor.description || '',
+    actor.filmCount ? formatActorWorkCount(actor.filmCount) : ''
+  ].filter(Boolean);
+
+  searchActorBanner.innerHTML = `
+    <div class="search-actor-left">
+      <div class="search-actor-photo-wrap">
+        ${actor.photo
+          ? `<img class="search-actor-photo" src="${escapeHtml(actor.photo)}" alt="${escapeHtml(actor.name)}" onerror="this.remove();" />`
+          : ''}
+        <span>${escapeHtml(initials)}</span>
+      </div>
+      <div class="search-actor-meta">
+        <div class="search-actor-kicker">Персона</div>
+        <h3 class="search-actor-name">${escapeHtml(actor.name)}</h3>
+        <div class="search-actor-sub">${escapeHtml(metaBits.join(' • ') || 'Фильмы и сериалы')}</div>
+      </div>
+    </div>
+    <span class="search-actor-cta">Фильмография →</span>
+  `;
+
+  const imgEl = searchActorBanner.querySelector('.search-actor-photo');
+  const initSpan = searchActorBanner.querySelector('.search-actor-photo-wrap span');
+  if (imgEl && initSpan) {
+    initSpan.style.display = 'none';
+    imgEl.addEventListener('error', () => {
+      initSpan.style.display = '';
+    });
+  }
+
+  searchActorBanner.onclick = () => openActorProfile(actor.name);
+  searchActorBanner.classList.remove('hidden');
+}
+
 async function loadCatalog() {
   updateResetFiltersButton();
   emptyState.classList.add('hidden');
+  let foundActors = [];
 
   if (state.searchQuery.trim()) {
     const mySearchToken = ++searchReqToken;
     loadingState.classList.remove('hidden');
+    renderSearchActorBanner([]);
     catalogGrid.innerHTML = '';
     sectionTitle.textContent = `Поиск: «${state.searchQuery}»`;
-    sectionSubtitle.textContent = 'Результаты из IMDb, Wikidata RU и подключённых видео-балансеров';
+    sectionSubtitle.textContent = 'Фильмы, сериалы и персоны из каталога, IMDb и Wikidata';
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(state.searchQuery)}`);
       const data = await res.json();
       if (mySearchToken !== searchReqToken) return;
       state.catalogItems = data.items || [];
+      foundActors = Array.isArray(data.actors) ? data.actors : [];
     } catch (e) {
       if (mySearchToken !== searchReqToken) return;
       state.catalogItems = [];
@@ -2540,6 +2653,7 @@ async function loadCatalog() {
   }
 
   loadingState.classList.add('hidden');
+  renderSearchActorBanner(foundActors);
   renderHeroBanner(state.catalogItems);
   renderNewReleasesShelf();
   renderAnimeShelf();
@@ -3303,8 +3417,25 @@ function populateInfoTab(item) {
   infoCountry.textContent = item.country || 'США / Мир';
   infoGenres.textContent = (item.genres || ['Кино']).join(', ');
   infoDuration.textContent = item.duration || '120 мин';
-  infoDirector.textContent = item.director || 'Не указан';
-  if (item.cast) {
+  const dirRaw = String(item.director || '').trim();
+  if (dirRaw && !/^(не указан|неизвестен|режисс[ёе]р проекта|-|—)$/i.test(dirRaw)) {
+    infoDirector.innerHTML = '';
+    dirRaw.split(',').map(d => d.trim()).filter(Boolean).forEach(directorName => {
+      const btn = document.createElement('button');
+      btn.className = 'actor-tag-btn focusable';
+      btn.type = 'button';
+      btn.textContent = directorName;
+      btn.title = `Фильмография режиссёра ${directorName}`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openActorProfile(directorName);
+      });
+      infoDirector.appendChild(btn);
+    });
+  } else {
+    infoDirector.textContent = dirRaw || 'Не указан';
+  }
+  if (item.cast && item.cast !== 'Актёрский состав') {
     infoCast.innerHTML = '';
     const actors = item.cast.split(',').map(a => a.trim()).filter(Boolean);
     actors.forEach(actor => {
@@ -3830,13 +3961,158 @@ function updateCustomVideoBar() {
 
   const cur = Number.isFinite(html5Video.currentTime) ? html5Video.currentTime : 0;
   const dur = (Number.isFinite(html5Video.duration) && html5Video.duration > 0) ? html5Video.duration : 0;
-  if (videoTimeText) {
+  if (videoTimeText && !isScrubbingVideo) {
     videoTimeText.textContent = `${formatPlayerTime(cur)} / ${formatPlayerTime(dur)}`;
   }
-  if (videoProgressRange && !isScrubbingVideo) {
+  if (!isScrubbingVideo) {
     const ratio = dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0;
-    videoProgressRange.value = String(Math.round(ratio * 1000));
-    videoProgressRange.style.setProperty('--pct', `${(ratio * 100).toFixed(2)}%`);
+    const pctStr = `${(ratio * 100).toFixed(2)}%`;
+    if (videoProgressRange) {
+      videoProgressRange.value = String(Math.round(ratio * 1000));
+      videoProgressRange.style.setProperty('--pct', pctStr);
+    }
+    if (videoPlayedFill) {
+      videoPlayedFill.style.width = pctStr;
+    }
+  }
+  if (videoBufferFill) {
+    let bufEnd = 0;
+    try {
+      const b = html5Video.buffered;
+      if (b && b.length > 0 && dur > 0) {
+        for (let i = 0; i < b.length; i++) {
+          if (b.start(i) <= cur + 1 && b.end(i) >= cur) {
+            bufEnd = Math.max(bufEnd, b.end(i));
+          }
+        }
+        if (bufEnd === 0) bufEnd = b.end(b.length - 1);
+      }
+    } catch {}
+    const bufRatio = dur > 0 ? Math.max(0, Math.min(1, bufEnd / dur)) : 0;
+    videoBufferFill.style.width = `${(bufRatio * 100).toFixed(2)}%`;
+  }
+}
+
+function updateVideoHudHeader() {
+  if (!videoHudTitle || !videoHudSub) return;
+  const item = state.currentItem;
+  if (!item) {
+    videoHudTitle.textContent = '';
+    videoHudSub.textContent = '';
+    if (videoHudPills) videoHudPills.innerHTML = '';
+    return;
+  }
+  videoHudTitle.textContent = item.title || '';
+  const isEpisodic = item.type === 'series' || item.type === 'anime' || item.type === 'cartoon';
+  const parts = [];
+  if (isEpisodic) {
+    parts.push(`Сезон ${state.selectedSeason} · Серия ${state.selectedEpisode}`);
+  } else if (item.yearRange || item.year) {
+    parts.push(String(item.yearRange || item.year));
+  }
+  if (state.selectedVoice) parts.push(state.selectedVoice);
+  videoHudSub.textContent = parts.join(' • ');
+
+  if (videoHudPills) {
+    const badges = [];
+    const rate = html5Video && Number.isFinite(html5Video.playbackRate) ? html5Video.playbackRate : 1;
+    if (Math.abs(rate - 1) > 0.01 && !isHoldSpeedActive) {
+      badges.push(`${rate}×`);
+    }
+    if (videoFitMode !== 'contain' && VIDEO_FIT_LABELS[videoFitMode]) {
+      badges.push(VIDEO_FIT_LABELS[videoFitMode]);
+    }
+    if (videoFilterMode !== 'none' && VIDEO_FILTER_LABELS[videoFilterMode]) {
+      badges.push(VIDEO_FILTER_LABELS[videoFilterMode]);
+    }
+    videoHudPills.innerHTML = badges
+      .map(label => `<span class="video-hud-pill">${escapeHtml(label)}</span>`)
+      .join('');
+  }
+}
+
+function applyVideoFitMode(mode, showToast = false) {
+  const next = VIDEO_FIT_LABELS[mode] ? mode : 'contain';
+  videoFitMode = next;
+  safeSetStorage(VIDEO_FIT_STORAGE_KEY, next);
+  if (videoStageArea) {
+    videoStageArea.classList.toggle('video-fit-cover', next === 'cover');
+    videoStageArea.classList.toggle('video-fit-cinema', next === 'cinema');
+  }
+  if (vcFitChips) {
+    vcFitChips.querySelectorAll('.vc-menu-chip[data-fit]').forEach(chip => {
+      chip.classList.toggle('active', chip.dataset.fit === next);
+    });
+  }
+  if (vcMenuCurrentFit) {
+    vcMenuCurrentFit.textContent = VIDEO_FIT_LABELS[next];
+  }
+  updateVideoHudHeader();
+  if (showToast) {
+    showPlayerOsd(`Масштаб: ${VIDEO_FIT_LABELS[next]}`);
+  }
+}
+
+function applyVideoFilterMode(mode, showToast = false) {
+  const next = VIDEO_FILTER_LABELS[mode] ? mode : 'none';
+  videoFilterMode = next;
+  safeSetStorage(VIDEO_FILTER_STORAGE_KEY, next);
+  if (videoStageArea) {
+    videoStageArea.classList.toggle('video-filter-cinema', next === 'cinema');
+    videoStageArea.classList.toggle('video-filter-vivid', next === 'vivid');
+    videoStageArea.classList.toggle('video-filter-night', next === 'night');
+  }
+  if (vcFilterChips) {
+    vcFilterChips.querySelectorAll('.vc-menu-chip[data-filter]').forEach(chip => {
+      chip.classList.toggle('active', chip.dataset.filter === next);
+    });
+  }
+  if (vcMenuCurrentFilter) {
+    vcMenuCurrentFilter.textContent = VIDEO_FILTER_LABELS[next];
+  }
+  updateVideoHudHeader();
+  if (showToast) {
+    showPlayerOsd(`Картинка: ${VIDEO_FILTER_LABELS[next]}`);
+  }
+}
+
+function applyPlaybackSpeed(rawSpeed, showToast = true) {
+  const spd = parseFloat(rawSpeed);
+  if (!Number.isFinite(spd) || spd <= 0) return;
+  if (html5Video) html5Video.playbackRate = spd;
+  if (vcSpeedChips) {
+    vcSpeedChips.querySelectorAll('.vc-menu-chip').forEach(c => {
+      c.classList.toggle('active', parseFloat(c.dataset.speed) === spd);
+    });
+  }
+  if (vcMenuCurrentSpeed) vcMenuCurrentSpeed.textContent = `${spd}x`;
+  if (playbackSpeedSelect) playbackSpeedSelect.value = String(spd);
+  updateVideoHudHeader();
+  if (showToast) showPlayerOsd(`Скорость: ${spd}x`);
+}
+
+function startHoldSpeed() {
+  if (isHoldSpeedActive || isPlayerScreenLocked || isLobbyGuest()) return;
+  if (!html5Video || html5Video.paused || html5Video.ended) return;
+  if (itemModal && itemModal.classList.contains('hidden')) return;
+  holdPrevRate = Number.isFinite(html5Video.playbackRate) ? html5Video.playbackRate : 1;
+  isHoldSpeedActive = true;
+  html5Video.playbackRate = 2.0;
+  if (videoHoldSpeedPill) videoHoldSpeedPill.classList.remove('hidden');
+}
+
+function stopHoldSpeed() {
+  if (holdSpeedTimer) {
+    clearTimeout(holdSpeedTimer);
+    holdSpeedTimer = null;
+  }
+  if (isHoldSpeedActive) {
+    isHoldSpeedActive = false;
+    suppressNextVideoClickUntil = Date.now() + 450;
+    if (html5Video && Number.isFinite(holdPrevRate)) {
+      html5Video.playbackRate = holdPrevRate;
+    }
+    if (videoHoldSpeedPill) videoHoldSpeedPill.classList.add('hidden');
   }
 }
 
@@ -4025,14 +4301,14 @@ function updateSkipStepUi() {
   if (overlayRewind120Btn) {
     overlayRewind120Btn.title = `Отмотать на ${sec} секунд назад`;
     const span = overlayRewind120Btn.querySelector('span');
-    if (span) span.textContent = `↺ -${sec} сек`;
-    else overlayRewind120Btn.textContent = `↺ -${sec} сек`;
+    if (span) span.textContent = `-${sec} сек`;
+    else overlayRewind120Btn.textContent = `-${sec} сек`;
   }
   if (overlayForward120Btn) {
     overlayForward120Btn.title = `Перемотать на ${sec} секунд вперёд`;
     const span = overlayForward120Btn.querySelector('span');
-    if (span) span.textContent = `+${sec} сек ⏭`;
-    else overlayForward120Btn.textContent = `+${sec} сек ⏭`;
+    if (span) span.textContent = `+${sec} сек`;
+    else overlayForward120Btn.textContent = `+${sec} сек`;
   }
   if (rewind120Btn) {
     rewind120Btn.title = `Отмотать на ${sec} секунд назад`;
@@ -4096,74 +4372,188 @@ function toggleVcMoreMenu() {
   }
 }
 
+let actorModalReqToken = 0;
+let actorModalState = { items: [], filter: 'all', sort: 'popular', name: '' };
+
+function syncActorToolbarUi() {
+  if (actorFilterTabs) {
+    actorFilterTabs.querySelectorAll('.actor-seg-btn[data-actor-filter]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.actorFilter === actorModalState.filter);
+    });
+  }
+  if (actorSortTabs) {
+    actorSortTabs.querySelectorAll('.actor-seg-btn[data-actor-sort]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.actorSort === actorModalState.sort);
+    });
+  }
+}
+
+function renderActorFilmography() {
+  if (!actorFilmographyGrid) return;
+  let list = [...(actorModalState.items || [])];
+  if (actorModalState.filter === 'movie') {
+    list = list.filter(m => m.type === 'movie');
+  } else if (actorModalState.filter === 'series') {
+    list = list.filter(m => m.type === 'series' || m.type === 'anime' || m.type === 'cartoon');
+  }
+
+  if (actorModalState.sort === 'year') {
+    list.sort((a, b) => ((Number(b.year) || 0) - (Number(a.year) || 0)) || ((Number(b.popularity) || 0) - (Number(a.popularity) || 0)));
+  } else {
+    list.sort((a, b) => ((Number(b.popularity) || 0) - (Number(a.popularity) || 0)) || ((Number(b.year) || 0) - (Number(a.year) || 0)));
+  }
+
+  actorFilmographyGrid.innerHTML = '';
+  if (list.length === 0) {
+    actorFilmographyGrid.innerHTML = '<div style="grid-column: 1 / -1; padding: 24px 12px; text-align: center; color: var(--text-muted);">Нет проектов по выбранному фильтру. Попробуйте вкладку «Все» или «Показать в поиске».</div>';
+    return;
+  }
+
+  list.forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'actor-film-card focusable';
+    card.tabIndex = 0;
+    const isSeries = m.type === 'series' || m.type === 'anime' || m.type === 'cartoon';
+    const ratingVal = m.ratingKp || m.ratingImdb || '';
+    card.innerHTML = `
+      <div class="actor-film-poster-wrap">
+        <img
+          class="actor-film-poster"
+          src="${escapeHtml(m.poster || '')}"
+          alt="${escapeHtml(m.title)}"
+          loading="lazy"
+          onerror="this.src='https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80'"
+        />
+      </div>
+      <div class="actor-film-info">
+        <span class="actor-film-title" title="${escapeHtml(m.title)}">${escapeHtml(m.title)}</span>
+        <div class="actor-film-meta">
+          <span>${escapeHtml(m.year || '')}${m.year ? ' • ' : ''}${isSeries ? 'Сериал' : 'Фильм'}</span>
+          ${ratingVal ? `<span class="actor-film-rating">★ ${escapeHtml(ratingVal)}</span>` : ''}
+        </div>
+      </div>
+    `;
+    card.addEventListener('click', () => {
+      closeActorProfile();
+      openItemModal(m, 'player');
+    });
+    actorFilmographyGrid.appendChild(card);
+  });
+}
+
 async function openActorProfile(actorName) {
   if (!actorModal) return;
   const trimmedName = (actorName || '').trim();
   if (!trimmedName) return;
 
+  const myReqToken = ++actorModalReqToken;
   if (actorNameTitle) actorNameTitle.textContent = trimmedName;
+  const parts = trimmedName.split(/\s+/).filter(Boolean);
+  const inits = parts.map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'АК';
   if (actorAvatarInitials) {
-    const parts = trimmedName.split(/\s+/).filter(Boolean);
-    const inits = parts.map(p => p[0]).join('').slice(0, 2).toUpperCase();
-    actorAvatarInitials.textContent = inits || 'АК';
+    actorAvatarInitials.textContent = inits;
+    actorAvatarInitials.classList.remove('hidden');
+  }
+  if (actorAvatarImg) {
+    actorAvatarImg.classList.add('hidden');
+    actorAvatarImg.removeAttribute('src');
+  }
+  if (actorBioDesc) {
+    actorBioDesc.textContent = '';
+    actorBioDesc.classList.add('hidden');
   }
 
-  const qLower = trimmedName.toLowerCase();
-  let matches = (state.catalogItems || []).filter(it => (it.cast || '').toLowerCase().includes(qLower));
+  const qLower = trimmedName.toLowerCase().replace(/ё/g, 'е');
+  const pool = (state.masterCatalog && state.masterCatalog.length) ? state.masterCatalog : (state.catalogItems || []);
+  const initialMatches = pool.filter(it =>
+    it && (
+      (it.cast || '').toLowerCase().replace(/ё/g, 'е').includes(qLower) ||
+      (it.director || '').toLowerCase().replace(/ё/g, 'е').includes(qLower)
+    )
+  ).map(it => ({ ...it, popularity: 100 }));
 
-  if (matches.length < 2) {
-    try {
-      const res = await fetch(`/api/actor?name=${encodeURIComponent(trimmedName)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.items && Array.isArray(data.items)) {
-          const map = new Map(matches.map(m => [m.imdbId || m.id, m]));
-          data.items.forEach(it => map.set(it.imdbId || it.id, it));
-          matches = Array.from(map.values());
-        }
-      }
-    } catch (e) {}
-  }
+  actorModalState = {
+    name: trimmedName,
+    items: initialMatches,
+    filter: 'all',
+    sort: 'popular'
+  };
+  syncActorToolbarUi();
 
   if (actorFilmCount) {
-    const count = matches.length;
-    const mod10 = count % 10;
-    const mod100 = count % 100;
-    const word = (mod10 === 1 && mod100 !== 11) ? 'фильм/сериал' : (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'фильма' : 'фильмов');
-    actorFilmCount.textContent = count > 0 ? `${count} ${word}` : 'Пока нет в каталоге';
+    actorFilmCount.textContent = initialMatches.length > 0 ? formatActorWorkCount(initialMatches.length) : 'Поиск фильмографии...';
   }
-
-  if (actorFilmographyGrid) {
-    actorFilmographyGrid.innerHTML = '';
-    if (matches.length === 0) {
-      actorFilmographyGrid.innerHTML = '<div style="grid-column: 1 / -1; padding: 20px; text-align: center; color: var(--text-muted);">Фильмы с этим актёром загружаются. Нажмите «Найти в поиске» для глобального поиска.</div>';
-    } else {
-      matches.forEach(m => {
-        const card = document.createElement('div');
-        card.className = 'actor-film-card focusable';
-        card.innerHTML = `
-          <img class="actor-film-poster" src="${m.poster || ''}" alt="${m.title}" loading="lazy" />
-          <div class="actor-film-info">
-            <span class="actor-film-title" title="${m.title}">${m.title}</span>
-            <div class="actor-film-meta">
-              <span>${m.year || ''} • ${m.type === 'series' ? 'Сериал' : 'Фильм'}</span>
-              <span class="actor-film-rating">★ ${m.ratingKp || m.ratingImdb || ''}</span>
-            </div>
-          </div>
-        `;
-        card.addEventListener('click', () => {
-          closeActorProfile();
-          openItemModal(m);
-        });
-        actorFilmographyGrid.appendChild(card);
-      });
-    }
-  }
+  renderActorFilmography();
+  if (actorLoadingState) actorLoadingState.classList.remove('hidden');
 
   actorModal.classList.remove('hidden');
   pushOverlayHistory('actor');
   const firstFocus = actorModal.querySelector('.focusable');
   if (firstFocus && isSmartTv) firstFocus.focus();
+
+  try {
+    const res = await fetch(`/api/actor?name=${encodeURIComponent(trimmedName)}`);
+    if (!res.ok || myReqToken !== actorModalReqToken) return;
+    const data = await res.json();
+    if (myReqToken !== actorModalReqToken) return;
+
+    const actorInfo = (data.actor && typeof data.actor === 'object') ? data.actor : null;
+    if (actorInfo) {
+      if (actorNameTitle && actorInfo.name) {
+        actorNameTitle.textContent = actorInfo.name;
+        actorModalState.name = actorInfo.name;
+      }
+      const bioParts = [
+        actorInfo.enName || '',
+        actorInfo.birthYear ? `род. ${actorInfo.birthYear}` : '',
+        actorInfo.description || ''
+      ].filter(Boolean);
+      if (actorBioDesc && bioParts.length > 0) {
+        actorBioDesc.textContent = bioParts.join(' • ');
+        actorBioDesc.classList.remove('hidden');
+      }
+      if (actorAvatarImg && actorInfo.photo) {
+        actorAvatarImg.onload = () => {
+          if (myReqToken !== actorModalReqToken) return;
+          actorAvatarImg.classList.remove('hidden');
+          if (actorAvatarInitials) actorAvatarInitials.classList.add('hidden');
+        };
+        actorAvatarImg.onerror = () => {
+          actorAvatarImg.classList.add('hidden');
+          if (actorAvatarInitials) actorAvatarInitials.classList.remove('hidden');
+        };
+        actorAvatarImg.alt = actorInfo.name || trimmedName;
+        actorAvatarImg.src = actorInfo.photo;
+      }
+    }
+
+    if (Array.isArray(data.items) && data.items.length > 0) {
+      const mergedMap = new Map();
+      for (const m of initialMatches) {
+        mergedMap.set(m.imdbId || m.id, m);
+      }
+      for (const it of data.items) {
+        if (!it) continue;
+        const key = it.imdbId || it.id;
+        const existing = mergedMap.get(key);
+        if (!existing || (Number(it.popularity) || 0) >= (Number(existing.popularity) || 0)) {
+          mergedMap.set(key, it);
+        }
+      }
+      actorModalState.items = Array.from(mergedMap.values());
+    }
+  } catch (e) {
+  } finally {
+    if (myReqToken === actorModalReqToken) {
+      if (actorLoadingState) actorLoadingState.classList.add('hidden');
+      if (actorFilmCount) {
+        actorFilmCount.textContent = actorModalState.items.length > 0
+          ? formatActorWorkCount(actorModalState.items.length)
+          : 'Пока нет в каталоге';
+      }
+      renderActorFilmography();
+    }
+  }
 }
 
 function closeActorProfile({ fromPopstate = false } = {}) {
@@ -4521,6 +4911,7 @@ async function startPlayback(resumeSeconds = 0, forceReload = false, lobbyStartO
   const isEpisodic = item.type === 'series' || item.type === 'anime' || item.type === 'cartoon';
   const epPart = isEpisodic ? ` • Сезон ${state.selectedSeason}, Серия ${state.selectedEpisode}` : '';
   nowPlayingText.textContent = `${item.title}${epPart} • ${state.selectedVoice} • ${state.selectedQuality}`;
+  updateVideoHudHeader();
 
   // Branch A: Direct MP4 Stream (AnimeVost — 0% ads)
   const streamUrl = activeEp?.rawHls || activeEp?.hlsUrl;
@@ -4816,6 +5207,7 @@ function closeItemModal({ fromPopstate = false } = {}) {
   lobbyState.pendingAutoplayBlocked = false;
   updateLobbyUi();
   if (vcMoreMenu) vcMoreMenu.classList.add('hidden');
+  stopHoldSpeed();
   exitVideoFullscreen({ fromPopstate: true });
   saveLivePlaybackProgress();
   updateBadges();
@@ -6038,15 +6430,27 @@ document.addEventListener('click', (e) => {
 });
 if (vcSpeedChips) {
   vcSpeedChips.querySelectorAll('.vc-menu-chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-      const spd = parseFloat(chip.dataset.speed);
-      if (html5Video && Number.isFinite(spd)) {
-        html5Video.playbackRate = spd;
-        vcSpeedChips.querySelectorAll('.vc-menu-chip').forEach(c => c.classList.toggle('active', c === chip));
-        if (vcMenuCurrentSpeed) vcMenuCurrentSpeed.textContent = `${spd}x`;
-        if (playbackSpeedSelect) playbackSpeedSelect.value = String(spd);
-        showPlayerOsd(`Скорость: ${spd}x`);
-      }
+    chip.addEventListener('click', e => {
+      e.stopPropagation();
+      applyPlaybackSpeed(chip.dataset.speed, true);
+    });
+  });
+}
+if (vcFitChips) {
+  vcFitChips.querySelectorAll('.vc-menu-chip[data-fit]').forEach(chip => {
+    chip.addEventListener('click', e => {
+      e.stopPropagation();
+      applyVideoFitMode(chip.dataset.fit || 'contain', true);
+      revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
+    });
+  });
+}
+if (vcFilterChips) {
+  vcFilterChips.querySelectorAll('.vc-menu-chip[data-filter]').forEach(chip => {
+    chip.addEventListener('click', e => {
+      e.stopPropagation();
+      applyVideoFilterMode(chip.dataset.filter || 'none', true);
+      revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
     });
   });
 }
@@ -6128,6 +6532,24 @@ if (closeActorModalBtn) {
 if (actorModalBackdrop) {
   actorModalBackdrop.addEventListener('click', closeActorProfile);
 }
+if (actorFilterTabs) {
+  actorFilterTabs.querySelectorAll('.actor-seg-btn[data-actor-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      actorModalState.filter = btn.dataset.actorFilter || 'all';
+      syncActorToolbarUi();
+      renderActorFilmography();
+    });
+  });
+}
+if (actorSortTabs) {
+  actorSortTabs.querySelectorAll('.actor-seg-btn[data-actor-sort]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      actorModalState.sort = btn.dataset.actorSort || 'popular';
+      syncActorToolbarUi();
+      renderActorFilmography();
+    });
+  });
+}
 if (actorSearchInCatalogBtn) {
   actorSearchInCatalogBtn.addEventListener('click', () => {
     const actor = actorNameTitle?.textContent || '';
@@ -6144,9 +6566,19 @@ if (actorSearchInCatalogBtn) {
   });
 }
 
+if (playerCastBtn) {
+  playerCastBtn.addEventListener('click', () => {
+    switchModalTab('info');
+    setTimeout(() => {
+      if (infoCast) {
+        infoCast.scrollIntoView({ behavior: isSmartTv ? 'auto' : 'smooth', block: 'center' });
+      }
+    }, 60);
+  });
+}
+
 playbackSpeedSelect.addEventListener('change', e => {
-  html5Video.playbackRate = parseFloat(e.target.value);
-  showPlayerOsd(`Скорость: ${e.target.value}x`);
+  applyPlaybackSpeed(e.target.value, true);
 });
 
 pipBtn.addEventListener('click', async () => {
@@ -6217,6 +6649,43 @@ if (vcMuteBtn) {
 }
 
 if (videoProgressRange) {
+  const scrubTarget = videoProgressWrap || videoProgressRange;
+  const showScrubPreview = clientX => {
+    if (!videoScrubTooltip || !videoProgressRange) return;
+    const dur = (Number.isFinite(html5Video?.duration) && html5Video.duration > 0) ? html5Video.duration : 0;
+    if (dur <= 0) {
+      videoScrubTooltip.classList.add('hidden');
+      return;
+    }
+    const rect = videoProgressRange.getBoundingClientRect();
+    if (!rect.width) return;
+    const rawRatio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const px = Math.max(24, Math.min(rect.width - 24, rawRatio * rect.width));
+    videoScrubTooltip.textContent = formatPlayerTime(rawRatio * dur);
+    videoScrubTooltip.style.left = `${px}px`;
+    videoScrubTooltip.classList.remove('hidden');
+  };
+
+  const hideScrubPreview = () => {
+    if (videoScrubTooltip) videoScrubTooltip.classList.add('hidden');
+  };
+
+  scrubTarget.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'touch' || isScrubbingVideo) {
+      showScrubPreview(e.clientX);
+      if (e.pointerType !== 'touch') {
+        revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
+      }
+    }
+  });
+  scrubTarget.addEventListener('touchmove', e => {
+    const t = e.touches && e.touches[0];
+    if (t) showScrubPreview(t.clientX);
+  }, { passive: true });
+  scrubTarget.addEventListener('pointerleave', () => {
+    if (!isScrubbingVideo) hideScrubPreview();
+  });
+
   videoProgressRange.addEventListener('input', () => {
     if (isLobbyGuest()) {
       isScrubbingVideo = false;
@@ -6227,15 +6696,25 @@ if (videoProgressRange) {
     isScrubbingVideo = true;
     const dur = (Number.isFinite(html5Video.duration) && html5Video.duration > 0) ? html5Video.duration : 0;
     const ratio = Number(videoProgressRange.value) / 1000;
-    videoProgressRange.style.setProperty('--pct', `${(ratio * 100).toFixed(2)}%`);
+    const pctStr = `${(ratio * 100).toFixed(2)}%`;
+    videoProgressRange.style.setProperty('--pct', pctStr);
+    if (videoPlayedFill) videoPlayedFill.style.width = pctStr;
     if (videoTimeText && dur > 0) {
       videoTimeText.textContent = `${formatPlayerTime(ratio * dur)} / ${formatPlayerTime(dur)}`;
+    }
+    if (videoScrubTooltip && dur > 0) {
+      const rect = videoProgressRange.getBoundingClientRect();
+      const px = Math.max(24, Math.min((rect.width || 240) - 24, ratio * (rect.width || 240)));
+      videoScrubTooltip.textContent = formatPlayerTime(ratio * dur);
+      videoScrubTooltip.style.left = `${px}px`;
+      videoScrubTooltip.classList.remove('hidden');
     }
     revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
   });
   videoProgressRange.addEventListener('change', () => {
     if (guardLobbyGuestPlaybackControl()) {
       isScrubbingVideo = false;
+      hideScrubPreview();
       updateCustomVideoBar();
       return;
     }
@@ -6248,6 +6727,7 @@ if (videoProgressRange) {
       }
     }
     isScrubbingVideo = false;
+    hideScrubPreview();
     updateSmartVideoOverlay();
     updateCustomVideoBar();
     saveLivePlaybackProgress();
@@ -6262,12 +6742,15 @@ document.addEventListener('touchstart', () => {
 
 ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(evt => {
   window.addEventListener(evt, () => {
+    stopHoldSpeed();
     if (isScrubbingVideo) {
       isScrubbingVideo = false;
+      if (videoScrubTooltip) videoScrubTooltip.classList.add('hidden');
       revealVideoOverlayControls(DEFAULT_CONTROLS_HIDE_MS);
     }
   }, { passive: true });
 });
+window.addEventListener('blur', stopHoldSpeed);
 
 [customVideoBar, videoSmartOverlay].forEach(el => {
   if (!el) return;
@@ -6313,7 +6796,7 @@ html5Video.addEventListener('timeupdate', () => {
   }
 });
 
-['seeking', 'loadedmetadata', 'durationchange', 'seeked', 'volumechange'].forEach(evt => {
+['seeking', 'loadedmetadata', 'durationchange', 'seeked', 'volumechange', 'progress'].forEach(evt => {
   html5Video.addEventListener(evt, () => {
     updateSmartVideoOverlay();
     updateCustomVideoBar();
@@ -6343,6 +6826,7 @@ html5Video.addEventListener('playing', () => {
 });
 
 html5Video.addEventListener('pause', () => {
+  stopHoldSpeed();
   isMouseOverPlayerControls = false;
   updateSmartVideoOverlay();
   updateCustomVideoBar();
@@ -6361,6 +6845,7 @@ html5Video.addEventListener('pause', () => {
 });
 
 html5Video.addEventListener('ended', () => {
+  stopHoldSpeed();
   updateCustomVideoBar();
   saveLivePlaybackProgress();
   if (sleepEndAfterEpisode) {
@@ -6380,8 +6865,26 @@ function isVideoOverlayControlTarget(el) {
 }
 
 if (videoStageArea) {
-  videoStageArea.addEventListener('pointermove', e => {
+  videoStageArea.addEventListener('pointerdown', e => {
     if (isPlayerScreenLocked) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (isVideoOverlayControlTarget(e.target)) return;
+    if (!html5Video || html5Video.paused || html5Video.ended || isLobbyGuest()) return;
+    if (itemModal.classList.contains('hidden') || directPlayerWrap.classList.contains('hidden')) return;
+    holdStartX = e.clientX;
+    holdStartY = e.clientY;
+    if (holdSpeedTimer) clearTimeout(holdSpeedTimer);
+    holdSpeedTimer = setTimeout(() => {
+      holdSpeedTimer = null;
+      startHoldSpeed();
+    }, 420);
+  });
+  videoStageArea.addEventListener('pointermove', e => {
+    if (holdSpeedTimer && (Math.abs(e.clientX - holdStartX) > 14 || Math.abs(e.clientY - holdStartY) > 14)) {
+      clearTimeout(holdSpeedTimer);
+      holdSpeedTimer = null;
+    }
+    if (isPlayerScreenLocked || isHoldSpeedActive) return;
     if (e.pointerType !== 'mouse' || isCoarsePointerDevice() || recentlyTouched(1500)) return;
     const now = Date.now();
     if (now - lastOverlayRevealTs >= 250) {
@@ -6390,6 +6893,7 @@ if (videoStageArea) {
     }
   });
   videoStageArea.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'mouse') stopHoldSpeed();
     if (e.pointerType !== 'mouse' || isCoarsePointerDevice() || recentlyTouched(1500)) return;
     isMouseOverPlayerControls = false;
     hideVideoOverlayControls();
@@ -6417,6 +6921,9 @@ if (videoStageArea) {
       }
       return;
     }
+    if (isHoldSpeedActive || Date.now() < suppressNextVideoClickUntil) {
+      return;
+    }
     if (isVideoOverlayControlTarget(e.target)) {
       return;
     }
@@ -6437,6 +6944,10 @@ if (videoStageArea) {
         lastLockedTouchRevealTs = Date.now();
         showUnlockPill(UNLOCK_PILL_HIDE_MS);
       }
+      return;
+    }
+    if (isHoldSpeedActive || Date.now() < suppressNextVideoClickUntil) {
+      stopHoldSpeed();
       return;
     }
     if (isVideoOverlayControlTarget(e.target)) {
@@ -6490,6 +7001,9 @@ if (videoStageArea) {
       if (Date.now() - lastLockedTouchRevealTs >= 500) {
         showUnlockPill(UNLOCK_PILL_HIDE_MS);
       }
+      return;
+    }
+    if (isHoldSpeedActive || Date.now() < suppressNextVideoClickUntil) {
       return;
     }
     if (isVideoOverlayControlTarget(e.target)) {
@@ -6900,6 +7414,7 @@ if (logoutBtn) {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
+    stopHoldSpeed();
     saveLivePlaybackProgress();
     scheduleAccountPush('merge', true);
   } else if (document.visibilityState === 'visible') {
@@ -7254,6 +7769,8 @@ if (loadMoreBtn) {
 // Initialize
 applySavedAudioPreferences();
 updateSkipStepUi();
+applyVideoFitMode(videoFitMode, false);
+applyVideoFilterMode(videoFilterMode, false);
 updateCustomVideoBar();
 updateBadges();
 updateAccountUI();

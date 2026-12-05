@@ -31,6 +31,10 @@ const wikiCache = new Map();
 const detailsCache = new Map();
 const sourceCache = new Map();
 const SOURCE_CACHE_TTL_MS = 15 * 60 * 1000;
+const actorCache = new Map();
+const ACTOR_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const actorItemsByImdb = new Map();
+const movieCastCache = new Map();
 let kinogoConfigCache = {
   ts: 0,
   origin: 'https://thermal.stravers.live',
@@ -403,13 +407,311 @@ async function enrichWithRussianMetadata(items) {
   }
 }
 
+function toCommonsThumbUrl(rawUrl, width = 320) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+  const httpsUrl = url.replace(/^http:\/\//i, 'https://');
+  if (httpsUrl.includes('commons.wikimedia.org/wiki/Special:FilePath/') && !httpsUrl.includes('width=')) {
+    return `${httpsUrl}${httpsUrl.includes('?') ? '&' : '?'}width=${width}`;
+  }
+  return httpsUrl;
+}
+
+function normalizeActorTokens(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .match(/[a-zа-я0-9]{3,}/g) || [];
+}
+
+function escapeSparqlLiteral(val) {
+  return String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function registerActorItemCache(item) {
+  if (!item || !item.imdbId) return;
+  if (actorItemsByImdb.size >= 1500) {
+    const firstKey = actorItemsByImdb.keys().next().value;
+    if (firstKey) actorItemsByImdb.delete(firstKey);
+  }
+  actorItemsByImdb.set(item.imdbId, item);
+}
+
+async function searchWikidataPersonEntity(rawQuery, { strictNameMatch = false } = {}) {
+  const q = String(rawQuery || '').trim();
+  if (!q) return null;
+  if (strictNameMatch && q.length < 4) return null;
+
+  const queryTokens = normalizeActorTokens(q);
+  const queryNorm = q.toLowerCase().replace(/ё/g, 'е').trim();
+  const personDescRx = /акт[ёе]р|актрис|режисс[ёе]р|сценарист|продюсер|кино|артист|комик|мультипликатор|actor|actress|film director|filmmaker|screenwriter|comedian/i;
+  const nonPersonRx = /(?:^|\s)(?:фильм|сериал|телесериал|аниме|мультфильм|песня|роман|эпизод|статья|альбом|видеоигра|список|film|television series|novel|song|episode|video game)\b/i;
+
+  const languages = /[а-яё]/i.test(q) ? ['ru', 'en'] : ['en', 'ru'];
+  let fallbackCandidates = [];
+
+  for (const lang of languages) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(
+        `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(q)}&language=${lang}&uselang=ru&format=json&limit=6`,
+        { headers: { 'User-Agent': 'SpbgukaMediaPortal/2.0' }, signal: controller.signal }
+      );
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const list = Array.isArray(data?.search) ? data.search : [];
+      if (list.length === 0) continue;
+
+      const personMatches = list.filter(item => {
+        const desc = String(item.description || '');
+        if (!personDescRx.test(desc)) return false;
+        if (nonPersonRx.test(desc) && !/акт[ёе]р|актрис|режисс[ёе]р|actor|actress|director/i.test(desc)) return false;
+        if (strictNameMatch) {
+          const labelNorm = `${item.label || ''} ${item.match?.text || ''}`.toLowerCase().replace(/ё/g, 'е');
+          const labelTokens = normalizeActorTokens(labelNorm);
+          const hasTokenMatch = queryTokens.length > 0 && queryTokens.some(qt =>
+            labelTokens.some(lt => lt === qt || lt.startsWith(qt) || qt.startsWith(lt))
+          );
+          if (!hasTokenMatch && !labelNorm.includes(queryNorm)) return false;
+        }
+        return true;
+      });
+
+      if (personMatches.length > 0) {
+        return personMatches[0];
+      }
+      if (!strictNameMatch && fallbackCandidates.length === 0) {
+        fallbackCandidates = list.filter(item => {
+          const desc = String(item.description || '');
+          return !nonPersonRx.test(desc);
+        });
+      }
+    } catch (e) {}
+  }
+
+  return (!strictNameMatch && fallbackCandidates.length > 0) ? fallbackCandidates[0] : null;
+}
+
+async function fetchMovieCastByImdb(imdbId) {
+  const id = String(imdbId || '').trim();
+  if (!/^tt\d+$/i.test(id)) return '';
+  if (movieCastCache.has(id)) return movieCastCache.get(id);
+
+  try {
+    const sparql = `SELECT ?actorLabel WHERE {
+      ?work wdt:P345 "${escapeSparqlLiteral(id)}".
+      ?work wdt:P161 ?actor.
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en". }
+    } LIMIT 8`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    const r = await fetch('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(sparql), {
+      headers: { 'User-Agent': 'SpbgukaMediaPortal/2.0' },
+      signal: controller.signal
+    });
+    clearTimeout(timeout);
+    if (!r.ok) return '';
+    const j = await r.json();
+    const names = [];
+    const seen = new Set();
+    for (const row of (j?.results?.bindings || [])) {
+      const name = String(row.actorLabel?.value || '').trim();
+      if (!name || /^Q\d+$/i.test(name) || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      names.push(name);
+    }
+    const result = names.join(', ');
+    if (movieCastCache.size >= 500) {
+      const firstKey = movieCastCache.keys().next().value;
+      if (firstKey) movieCastCache.delete(firstKey);
+    }
+    movieCastCache.set(id, result);
+    return result;
+  } catch (e) {
+    return '';
+  }
+}
+
+async function resolveActorProfile(actorName, { strictNameMatch = false } = {}) {
+  const rawName = String(actorName || '').trim();
+  const qLower = rawName.toLowerCase();
+  const normalizedKey = `${strictNameMatch ? 'strict' : 'any'}:${qLower.replace(/ё/g, 'е')}`;
+  const cached = actorCache.get(normalizedKey);
+  if (cached && (Date.now() - cached.ts) < ACTOR_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const localMatches = qLower
+    ? liveCatalog.filter(x =>
+        (x.cast || '').toLowerCase().replace(/ё/g, 'е').includes(qLower.replace(/ё/g, 'е')) ||
+        (x.director || '').toLowerCase().replace(/ё/g, 'е').includes(qLower.replace(/ё/g, 'е'))
+      )
+    : [];
+
+  const emptyResult = {
+    found: !strictNameMatch && localMatches.length > 0,
+    actor: {
+      qid: '',
+      name: rawName,
+      enName: '',
+      description: '',
+      birthYear: null,
+      photo: '',
+      imdbId: ''
+    },
+    items: localMatches.slice(0, 36),
+    total: localMatches.length
+  };
+
+  if (!rawName) return emptyResult;
+
+  const person = await searchWikidataPersonEntity(rawName, { strictNameMatch });
+  if (!person || !person.id) {
+    if (strictNameMatch) {
+      actorCache.set(normalizedKey, { ts: Date.now(), data: emptyResult });
+    }
+    return emptyResult;
+  }
+
+  let rows = [];
+  try {
+    const sparql = `SELECT ?imdb ?workLabel ?year ?kpId ?sitelinks ?isSeries ?actorImage ?actorImdb ?birthYear ?enName WHERE {
+      BIND(wd:${person.id} AS ?actor)
+      OPTIONAL { ?actor wdt:P18 ?actorImage. }
+      OPTIONAL { ?actor wdt:P345 ?actorImdb. }
+      OPTIONAL { ?actor wdt:P569 ?dob. BIND(YEAR(?dob) AS ?birthYear) }
+      OPTIONAL { ?actor rdfs:label ?enName. FILTER(LANG(?enName) = "en") }
+      {
+        SELECT ?work ?imdb (MIN(?yr) AS ?year) (SAMPLE(?kp) AS ?kpId) (MAX(?sl) AS ?sitelinks) (MAX(?ser) AS ?isSeries) WHERE {
+          { ?work wdt:P161 wd:${person.id}. } UNION { ?work wdt:P57 wd:${person.id}. }
+          ?work wdt:P345 ?imdb.
+          FILTER(STRSTARTS(?imdb, "tt"))
+          OPTIONAL { ?work wdt:P577 ?pub. BIND(YEAR(?pub) AS ?yr) }
+          OPTIONAL { ?work wdt:P580 ?start. BIND(YEAR(?start) AS ?yr) }
+          OPTIONAL { ?work wdt:P2603 ?kp. }
+          OPTIONAL { ?work wikibase:sitelinks ?sl. }
+          BIND(IF(EXISTS { ?work wdt:P31/wdt:P279* wd:Q5398426 }, 1, 0) AS ?ser)
+        }
+        GROUP BY ?work ?imdb
+        ORDER BY DESC(?sitelinks) DESC(?year)
+        LIMIT 36
+      }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en". }
+    } ORDER BY DESC(?sitelinks) DESC(?year)`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
+    const spRes = await fetch('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(sparql), {
+      headers: { 'User-Agent': 'SpbgukaMediaPortal/2.0' },
+      signal: controller.signal
+    });
+    clearTimeout(timeout);
+    if (spRes.ok) {
+      const spJson = await spRes.json();
+      rows = Array.isArray(spJson?.results?.bindings) ? spJson.results.bindings : [];
+    }
+  } catch (e) {}
+
+  const liveByImdb = new Map(liveCatalog.map(x => [x.imdbId, x]));
+  const first = rows[0] || {};
+  const resolvedActor = {
+    qid: person.id,
+    name: person.label || rawName,
+    enName: first.enName?.value || '',
+    description: person.description || '',
+    birthYear: first.birthYear?.value ? Number(first.birthYear.value) : null,
+    photo: toCommonsThumbUrl(first.actorImage?.value || '', 320),
+    imdbId: first.actorImdb?.value || ''
+  };
+
+  const mergedByImdb = new Map();
+  for (const lItem of localMatches) {
+    if (lItem && lItem.imdbId) {
+      mergedByImdb.set(lItem.imdbId, { ...lItem, popularity: 120 });
+    }
+  }
+
+  for (const row of rows) {
+    const imdbId = String(row.imdb?.value || '').trim();
+    if (!imdbId || !imdbId.startsWith('tt')) continue;
+    const sitelinks = Number(row.sitelinks?.value) || 0;
+    const localCanon = liveByImdb.get(imdbId);
+    if (localCanon) {
+      mergedByImdb.set(imdbId, { ...localCanon, popularity: Math.max(sitelinks, 100) });
+      continue;
+    }
+
+    const workTitle = String(row.workLabel?.value || '').trim();
+    if (!workTitle || /^Q\d+$/i.test(workTitle)) continue;
+
+    const isSeries = row.isSeries?.value === '1';
+    const year = Number(row.year?.value) || 2024;
+    const kpId = row.kpId?.value ? String(row.kpId.value) : '';
+    const estRating = Number(Math.min(8.9, Math.max(6.4, 6.4 + Math.min(2.3, sitelinks / 45))).toFixed(1));
+
+    const synthItem = {
+      id: imdbId,
+      imdbId,
+      kpId,
+      title: workTitle,
+      originalTitle: workTitle,
+      type: isSeries ? 'series' : 'movie',
+      year,
+      yearRange: String(year),
+      ratingKp: estRating,
+      ratingImdb: Number(Math.min(9.0, estRating + 0.1).toFixed(1)),
+      country: 'США / Мир',
+      genres: isSeries ? ['Сериал', 'Драма'] : ['Фильм', 'Кино'],
+      duration: isSeries ? '45 мин / серия' : '120 мин',
+      director: 'Режиссёр проекта',
+      cast: resolvedActor.name,
+      poster: `https://images.metahub.space/poster/medium/${imdbId}/img`,
+      backdrop: `https://images.metahub.space/background/medium/${imdbId}/img`,
+      isNew: year >= 2024,
+      isPopular: sitelinks >= 35,
+      popularity: sitelinks,
+      seasonsCount: isSeries ? 2 : 1,
+      episodesPerSeason: isSeries ? [10, 10] : [1],
+      voices: isSeries
+        ? ['HDrezka Studio', 'LostFilm', 'Red Head Sound', 'Кубик в кубе', 'Рус. Дублированный', 'Eng.Original']
+        : ['Рус. Дублированный', 'Red Head Sound', 'HDrezka Studio', 'JASKIER', 'Кубик в кубе', 'Eng.Original'],
+      description: `«${workTitle}» (${year}) — при участии ${resolvedActor.name}. Смотреть онлайн в HD качестве без рекламы.`
+    };
+    mergedByImdb.set(imdbId, synthItem);
+    registerActorItemCache(synthItem);
+  }
+
+  const finalItems = Array.from(mergedByImdb.values()).sort((a, b) => {
+    const popDiff = (b.popularity || 0) - (a.popularity || 0);
+    if (popDiff !== 0) return popDiff;
+    return (Number(b.year) || 0) - (Number(a.year) || 0);
+  });
+
+  const payload = {
+    found: finalItems.length > 0 || Boolean(resolvedActor.qid),
+    actor: resolvedActor,
+    items: finalItems,
+    total: finalItems.length
+  };
+
+  if (actorCache.size >= 200) {
+    const firstKey = actorCache.keys().next().value;
+    if (firstKey) actorCache.delete(firstKey);
+  }
+  actorCache.set(normalizedKey, { ts: Date.now(), data: payload });
+  return payload;
+}
+
 async function handleSearch(query) {
   const q = (query || '').trim();
-  if (!q) return liveCatalog;
+  if (!q) return { items: liveCatalog, actors: [] };
 
   const cacheKey = q.toLowerCase();
   if (searchCache.has(cacheKey)) {
-    return searchCache.get(cacheKey);
+    const cachedVal = searchCache.get(cacheKey);
+    return Array.isArray(cachedVal) ? { items: cachedVal, actors: [] } : cachedVal;
   }
 
   const qLower = q.toLowerCase();
@@ -417,70 +719,94 @@ async function handleSearch(query) {
     item.title.toLowerCase().includes(qLower) ||
     item.originalTitle.toLowerCase().includes(qLower) ||
     (item.cast || '').toLowerCase().includes(qLower) ||
+    (item.director || '').toLowerCase().includes(qLower) ||
     (item.genres || []).some(g => g.toLowerCase().includes(qLower))
   );
 
-  let remoteItems = [];
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500);
-    const imdbRes = await fetch(
-      `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(q)}.json`,
-      {
-        headers: { 'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8' },
-        signal: controller.signal
+  const actorPromise = (q.length >= 4)
+    ? Promise.race([
+        resolveActorProfile(q, { strictNameMatch: true }),
+        new Promise(r => setTimeout(() => r(null), 4500))
+      ]).catch(() => null)
+    : Promise.resolve(null);
+
+  const imdbPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      const imdbRes = await fetch(
+        `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(q)}.json`,
+        {
+          headers: { 'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8' },
+          signal: controller.signal
+        }
+      );
+      clearTimeout(timeout);
+
+      if (imdbRes.ok) {
+        const imdbData = await imdbRes.json();
+        const rawList = (imdbData.d || []).filter(entry =>
+          entry.id && entry.id.startsWith('tt') &&
+          ['movie', 'tvSeries', 'tvMiniSeries', 'tvMovie', 'short', 'video'].includes(entry.qid || 'movie')
+        ).slice(0, 12);
+
+        const mapped = rawList.map((entry, idx) => {
+          const isSeries = ['tvSeries', 'tvMiniSeries'].includes(entry.qid);
+          const posterUrl = entry.i?.imageUrl
+            ? entry.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_FMjpg_UX600_.jpg')
+            : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80';
+
+          return {
+            id: entry.id,
+            imdbId: entry.id,
+            kpId: '',
+            title: entry.l || q,
+            originalTitle: entry.l || '',
+            type: isSeries ? 'series' : 'movie',
+            year: entry.y || 2024,
+            yearRange: entry.yr || String(entry.y || 2024),
+            ratingKp: Number((7.2 + ((idx * 3) % 18) / 10).toFixed(1)),
+            ratingImdb: Number((7.4 + ((idx * 4) % 17) / 10).toFixed(1)),
+            country: 'США / Мир',
+            genres: isSeries ? ['Сериал', 'Драма'] : ['Фильм', 'Кино'],
+            duration: isSeries ? '45 мин / серия' : '120 мин',
+            director: 'Режиссёр проекта',
+            cast: entry.s || 'Актёрский состав',
+            poster: posterUrl,
+            backdrop: posterUrl,
+            isNew: (entry.y || 0) >= 2023,
+            isPopular: (entry.rank || 9999) < 2500,
+            seasonsCount: isSeries ? 3 : 1,
+            episodesPerSeason: isSeries ? [10, 10, 10] : [1],
+            voices: isSeries
+              ? ['HDrezka Studio', 'LostFilm', 'Red Head Sound', 'Кубик в кубе', 'TVShows', 'Рус. Дублированный', 'Eng.Original']
+              : ['Рус. Дублированный', 'Red Head Sound', 'HDrezka Studio', 'JASKIER', 'TVShows', 'Кубик в кубе', 'Eng.Original'],
+            description: `Смотреть онлайн «${entry.l}» (${entry.yr || entry.y || '2024'}) в HD 1080p / 4K качестве без рекламы с выбором любой студии озвучки. В главных ролях: ${entry.s || 'известные актёры'}.`
+          };
+        });
+
+        return await enrichWithRussianMetadata(mapped);
       }
-    );
-    clearTimeout(timeout);
+    } catch (e) {}
+    return [];
+  })();
 
-    if (imdbRes.ok) {
-      const imdbData = await imdbRes.json();
-      const rawList = (imdbData.d || []).filter(entry =>
-        entry.id && entry.id.startsWith('tt') &&
-        ['movie', 'tvSeries', 'tvMiniSeries', 'tvMovie', 'short', 'video'].includes(entry.qid || 'movie')
-      ).slice(0, 12);
+  const [actorProfile, remoteItems] = await Promise.all([actorPromise, imdbPromise]);
 
-      remoteItems = rawList.map((entry, idx) => {
-        const isSeries = ['tvSeries', 'tvMiniSeries'].includes(entry.qid);
-        const posterUrl = entry.i?.imageUrl
-          ? entry.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_FMjpg_UX600_.jpg')
-          : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80';
-
-        return {
-          id: entry.id,
-          imdbId: entry.id,
-          kpId: '',
-          title: entry.l || q,
-          originalTitle: entry.l || '',
-          type: isSeries ? 'series' : 'movie',
-          year: entry.y || 2024,
-          yearRange: entry.yr || String(entry.y || 2024),
-          ratingKp: Number((7.2 + ((idx * 3) % 18) / 10).toFixed(1)),
-          ratingImdb: Number((7.4 + ((idx * 4) % 17) / 10).toFixed(1)),
-          country: 'США / Мир',
-          genres: isSeries ? ['Сериал', 'Драма'] : ['Фильм', 'Кино'],
-          duration: isSeries ? '45 мин / серия' : '120 мин',
-          director: 'Режиссёр проекта',
-          cast: entry.s || 'Актёрский состав',
-          poster: posterUrl,
-          backdrop: posterUrl,
-          isNew: (entry.y || 0) >= 2023,
-          isPopular: (entry.rank || 9999) < 2500,
-          seasonsCount: isSeries ? 3 : 1,
-          episodesPerSeason: isSeries ? [10, 10, 10] : [1],
-          voices: isSeries
-            ? ['HDrezka Studio', 'LostFilm', 'Red Head Sound', 'Кубик в кубе', 'TVShows', 'Рус. Дублированный', 'Eng.Original']
-            : ['Рус. Дублированный', 'Red Head Sound', 'HDrezka Studio', 'JASKIER', 'TVShows', 'Кубик в кубе', 'Eng.Original'],
-          description: `Смотреть онлайн «${entry.l}» (${entry.yr || entry.y || '2024'}) в HD 1080p / 4K качестве без рекламы с выбором любой студии озвучки. В главных ролях: ${entry.s || 'известные актёры'}.`
-        };
-      });
-
-      remoteItems = await enrichWithRussianMetadata(remoteItems);
-    }
-  } catch (e) {}
-
+  const actors = [];
   const seen = new Set(localMatches.map(x => x.imdbId));
   const merged = [...localMatches];
+
+  if (actorProfile && actorProfile.found && actorProfile.items && actorProfile.items.length > 0) {
+    actors.push({ ...actorProfile.actor, filmCount: actorProfile.total });
+    for (const aItem of actorProfile.items.slice(0, 24)) {
+      if (aItem && aItem.imdbId && !seen.has(aItem.imdbId)) {
+        seen.add(aItem.imdbId);
+        merged.push(aItem);
+      }
+    }
+  }
+
   for (const rItem of remoteItems) {
     if (!seen.has(rItem.imdbId)) {
       seen.add(rItem.imdbId);
@@ -488,8 +814,9 @@ async function handleSearch(query) {
     }
   }
 
-  searchCache.set(cacheKey, merged);
-  return merged;
+  const result = { items: merged, actors };
+  searchCache.set(cacheKey, result);
+  return result;
 }
 
 async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', fastMode = false) {
@@ -502,8 +829,12 @@ async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', 
   }
 
   let baseItem = liveCatalog.find(x => x.imdbId === imdbId);
+  if (!baseItem && actorItemsByImdb.has(imdbId)) {
+    baseItem = { ...actorItemsByImdb.get(imdbId) };
+  }
   if (!baseItem) {
-    for (const list of searchCache.values()) {
+    for (const cachedVal of searchCache.values()) {
+      const list = Array.isArray(cachedVal) ? cachedVal : (cachedVal?.items || []);
       const found = list.find(x => x.imdbId === imdbId);
       if (found) {
         baseItem = { ...found };
@@ -528,7 +859,7 @@ async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', 
       duration: '120 мин',
       director: 'Неизвестен',
       cast: '',
-      poster: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80',
+      poster: `https://images.metahub.space/poster/medium/${imdbId}/img`,
       voices: ['Рус. Дублированный', 'Red Head Sound', 'HDrezka Studio', 'LostFilm', 'Кубик в кубе'],
       description: ''
     };
@@ -541,8 +872,10 @@ async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', 
     baseItem = enriched[0];
   }
 
-  // Run Russian Wikipedia summary lookup (with 6h cache) and optional Live Balancer HLS extraction in parallel
-  const [wikiExtract, liveStreamData] = await Promise.all([
+  const needCastLookup = !baseItem.cast || baseItem.cast === 'Актёрский состав';
+
+  // Run Russian Wikipedia summary lookup, cast lookup (if sparse), and optional Live Balancer HLS extraction in parallel
+  const [wikiExtract, fetchedCast, liveStreamData] = await Promise.all([
     (async () => {
       try {
         let wikiPageTitle = '';
@@ -576,6 +909,7 @@ async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', 
       } catch (e) {}
       return '';
     })(),
+    needCastLookup ? fetchMovieCastByImdb(baseItem.imdbId) : Promise.resolve(''),
     fastMode
       ? Promise.resolve({ found: false })
       : parseLiveStreamBalancer(baseItem.imdbId, baseItem.kpId, preferredMirror)
@@ -583,6 +917,9 @@ async function handleDetails(imdbId, fallbackTitle, preferredMirror = 'direct', 
 
   if (wikiExtract) {
     baseItem.description = wikiExtract;
+  }
+  if (fetchedCast) {
+    baseItem.cast = fetchedCast;
   }
 
   let seasonsMap = {};
@@ -3703,8 +4040,12 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === '/api/search') {
     const q = parsedUrl.searchParams.get('q') || '';
-    const items = await handleSearch(q);
-    return sendJson(res, 200, { items, query: q });
+    const searchResult = await handleSearch(q);
+    return sendJson(res, 200, {
+      items: searchResult.items || [],
+      actors: searchResult.actors || [],
+      query: q
+    }, req);
   }
 
   if (pathname === '/api/details') {
@@ -3755,9 +4096,8 @@ const server = http.createServer(async (req, res) => {
     if (!actorName) {
       return sendJson(res, 400, { error: 'Missing name' }, req);
     }
-    const qLower = actorName.toLowerCase();
-    const items = liveCatalog.filter(x => (x.cast || '').toLowerCase().includes(qLower));
-    return sendJson(res, 200, { actor: actorName, items, total: items.length }, req);
+    const profile = await resolveActorProfile(actorName, { strictNameMatch: false });
+    return sendJson(res, 200, { actor: profile.actor, items: profile.items, total: profile.total }, req);
   }
 
   if (pathname === '/api/download-stream') {
